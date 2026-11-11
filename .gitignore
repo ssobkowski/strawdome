@@ -5,3 +5,7 @@ __pycache__/
 .pytest_cache/
 /data/
 /out/
+
+AGENTS.md
+CLUADE.md
+notes/

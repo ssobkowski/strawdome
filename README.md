@@ -21,3 +21,27 @@ It samples noisy positions every 0.5 s by default, from launch until before the 
 Velocity starts at zero with high uncertainty and settles over the first few measurements.
 The constant-velocity model is a first approximation for accelerating objects.
 This version observes one object without missed detections or false alarms.
+
+## Preditor
+
+`src/strawdome/predictor.py` is a simple predictor based on RadarEstimate implemented in `src/strawdome/radar.py`.
+
+### How to use
+
+There is `examples/predictor.py' which shows how predictor handles threat movement prediction.
+
+```bash
+uv run python examples/predictor.py
+    --kind=<mortar, rocket_short, rocket_long>
+    --seed=<integer>
+    --save=<string>.png
+```
+
+Example:
+
+```bash
+uv run python examples/predictor.py
+    --kind rocket_short
+    --seed 3
+    --save out.png
+```
