@@ -22,7 +22,7 @@ Velocity starts at zero with high uncertainty and settles over the first few mea
 The constant-velocity model is a first approximation for accelerating objects.
 This version observes one object without missed detections or false alarms.
 
-## Preditor
+## Predictor
 
 `src/strawdome/prediction/predictor.py` is a simple predictor based on RadarEstimate implemented in `src/strawdome/radar.py`.
 
@@ -50,4 +50,16 @@ uv run python examples/predictor.py
     --kind rocket_short
     --seed 3
     --save out.png
+```
+
+## Classifier
+
+Classifier uses RandomForestClassifier model to classify threat type by features (velocity, z velocity, acceleration, acceleration without gravity, measure time).
+
+### How to use
+
+```bash
+uv run python examples/classifier.py
+    --retrain
+    --model <path/to/model.joblib>
 ```
