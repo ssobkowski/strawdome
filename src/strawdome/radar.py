@@ -44,6 +44,21 @@ class RadarEstimate:
     state: Vec  # [x, y, z, vx, vy, vz], metres and seconds
 
 
+@dataclass(frozen=True)
+class Measurement:
+    t: float
+    position: Vec
+
+
+def measure_trajectory(
+    trajectory: Trajectory, rng: np.random.Generator, config: RadarConfig | None = None
+) -> Iterator[Measurement]:
+    config = config or RadarConfig()
+    for t in np.arange(trajectory.t[0], trajectory.t[-1], config.scan_period):
+        position = trajectory.sample(np.array([t]))[0, :3]
+        yield Measurement(float(t), position + rng.normal(0.0, config.position_std, size=3))
+
+
 def track_trajectory(
     trajectory: Trajectory, rng: np.random.Generator, config: RadarConfig | None = None
 ) -> Iterator[RadarEstimate]:
@@ -65,10 +80,9 @@ def track_trajectory(
     epoch = datetime(2000, 1, 1, tzinfo=UTC)
     prior = None
 
-    for t in np.arange(trajectory.t[0], trajectory.t[-1], config.scan_period):
-        position = trajectory.sample(np.array([t]))[0, :3]
-        measured_position = position + rng.normal(0.0, config.position_std, size=3)
-        timestamp = epoch + timedelta(seconds=float(t))
+    for measurement in measure_trajectory(trajectory, rng, config):
+        t, measured_position = measurement.t, measurement.position
+        timestamp = epoch + timedelta(seconds=t)
         detection = Detection(
             measured_position, timestamp=timestamp, measurement_model=measurement_model
         )
@@ -83,4 +97,4 @@ def track_trajectory(
             prior = updater.update(SingleHypothesis(prediction, detection))
 
         state = np.asarray(prior.state_vector).ravel()[[0, 2, 4, 1, 3, 5]]
-        yield RadarEstimate(float(t), state)
+        yield RadarEstimate(t, state)

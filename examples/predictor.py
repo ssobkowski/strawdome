@@ -6,8 +6,9 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from strawdome.predictor import predict
-from strawdome.radar import track_trajectory
+from strawdome.prediction.ekf import track_ekf
+from strawdome.prediction.predictor import predict
+from strawdome.radar import measure_trajectory, track_trajectory
 from strawdome.scenario import DEFAULT_ZONES
 from strawdome.threats import PRESETS, make_threat
 
@@ -19,6 +20,7 @@ def main() -> None:
         default="mortar",
         choices=[k for k, p in PRESETS.items() if p.elevation_deg[1] > 0],
     )
+    parser.add_argument("--filter", default="ekf", choices=["ekf", "radar"])
     parser.add_argument("--seed", type=int, default=3)
     parser.add_argument("--save", type=Path)
     args = parser.parse_args()
@@ -27,7 +29,10 @@ def main() -> None:
     zone = DEFAULT_ZONES[0]
     aim = np.array([zone.center[0], zone.center[1], 0.0])
     trajectory = make_threat(args.kind, rng, aim_point=aim, launch_time=5.0).fly()
-    estimates = list(track_trajectory(trajectory, rng))
+    if args.filter == "ekf":
+        estimates = list(track_ekf(measure_trajectory(trajectory, rng)))
+    else:
+        estimates = list(track_trajectory(trajectory, rng))
     predictions = [predict(e, DEFAULT_ZONES) for e in estimates]
 
     true_zone = next((z.name for z in DEFAULT_ZONES if z.contains(trajectory.impact_point)), None)

@@ -24,15 +24,21 @@ This version observes one object without missed detections or false alarms.
 
 ## Preditor
 
-`src/strawdome/predictor.py` is a simple predictor based on RadarEstimate implemented in `src/strawdome/radar.py`.
+`src/strawdome/prediction/predictor.py` is a simple predictor based on RadarEstimate implemented in `src/strawdome/radar.py`.
+
+`src/strawdome/prediction/ekf.py` is an extended Kalman filter fed with raw radar measurements from
+`strawdome.radar.measure_trajectory`. Its state is `[x, y, z, vx, vy, vz, beta]`: it uses gravity and
+air drag in its motion model and estimates the drag coefficient `beta = Cd * A / m` of each threat.
+`predict` uses that `beta` when it gets an `EkfEstimate`.
 
 ### How to use
 
-There is `examples/predictor.py' which shows how predictor handles threat movement prediction.
+There is `examples/predictor.py` which shows how predictor handles threat movement prediction.
 
 ```bash
 uv run python examples/predictor.py
     --kind=<mortar, rocket_short, rocket_long>
+    --filter=<ekf, radar>
     --seed=<integer>
     --save=<string>.png
 ```
