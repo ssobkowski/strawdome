@@ -7,6 +7,8 @@ requires-python = ">=3.13"
 dependencies = [
     "matplotlib>=3.11.2",
     "numpy>=2.5.4",
+    "scikit-learn>=1.9.1",
+    "stonesoup>=1.9",
 ]
 
 [project.scripts]
@@ -28,6 +30,9 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "N", "SIM", "NPY", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/strawdome/prediction/ekf.py" = ["N803", "N806"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
