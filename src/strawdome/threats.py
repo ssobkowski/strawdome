@@ -1,113 +1,200 @@
-"""Threat models: anything that flies towards the defended area.
-
-Two families:
-
-* :class:`Ballistic` - force-based model (gravity + drag + optional rocket
-  motor thrust). Unguided: once launched, physics alone decides where it lands.
-  Covers mortars (no motor) and artillery rockets (short boost, then coast).
-* :class:`Cruise` - kinematic "autopilot" model for slow, low, non-ballistic
-  flyers (drones, cruise missiles). Instead of modelling thrust/lift/drag it
-  steers its velocity towards a commanded velocity with limited acceleration,
-  which is the standard way target motion is modelled in tracking literature.
-
-All numbers in :data:`PRESETS` are rough, generic toy values chosen to give
-plausible ranges and speeds, not data about any real weapon.
-"""
-
 from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from typing import ClassVar
 
 import numpy as np
 
 from strawdome.physics import (
     GRAVITY,
+    SPEED_OF_SOUND,
     G,
+    Phase,
     Trajectory,
     Vec,
-    bearing,
-    direction,
+    air_density,
     drag_acceleration,
-    simulate,
+    simulate_phases,
+    thrust_acceleration,
 )
 
 
-@dataclass(kw_only=True)
+def direction(heading: float, elevation: float) -> Vec:
+    """Wektor jednostkowy dla kursu (0 = północ, zgodnie z zegarem) i kąta nad horyzontem."""
+    ce = math.cos(elevation)
+    return np.array([ce * math.sin(heading), ce * math.cos(heading), math.sin(elevation)])
+
+
+def bearing(src: Vec, dst: Vec) -> float:
+    """Kurs z ``src`` do ``dst`` (0 = północ, pi/2 = wschód)."""
+    return math.atan2(dst[0] - src[0], dst[1] - src[1])
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
 class Threat(ABC):
     kind: str
     launch_point: Vec
-    launch_time: float = 0.0  # absolute scenario time of launch [s]
-    dt: float = 0.05  # integration step [s]
-    t_max: float = 3_600.0  # safety cap on flight time [s]
+    launch_time: float = 0.0  # [s], czas scenariusza
+    dt: float = 0.05  # krok całkowania [s]
+    t_max: float = 3_600.0  # limit czasu lotu [s]
 
     @abstractmethod
     def initial_state(self) -> Vec: ...
 
     @abstractmethod
-    def acceleration(self, t: float, state: Vec) -> Vec:
-        """Acceleration at ``t`` seconds *since launch*."""
+    def phases(self) -> list[Phase]:
+        """Fazy lotu. Ostatnia musi kończyć się na `t_max`."""
 
     def fly(self, dt: float | None = None) -> Trajectory:
-        def f(t: float, s: Vec) -> Vec:
-            return np.concatenate((s[3:], self.acceleration(t - self.launch_time, s)))
-
-        return simulate(
-            f, self.initial_state(), t0=self.launch_time, dt=dt or self.dt, t_max=self.t_max
+        return simulate_phases(
+            self.phases(),
+            self.initial_state(),
+            t0=self.launch_time,
+            dt=self.dt if dt is None else dt,
         )
 
 
-@dataclass(kw_only=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
 class Ballistic(Threat):
-    """Unguided projectile, optionally with a rocket motor that burns at launch."""
+    """Niekierowany pocisk."""
 
-    heading: float  # compass heading [rad], 0 = north
-    elevation: float  # launch angle above horizon [rad]
-    launch_speed: float  # muzzle / rail-exit speed [m/s]
-    mass: float  # mass without propellant [kg]
+    heading: float  # [rad], 0 = północ
+    elevation: float  # [rad] nad horyzontem
+    launch_speed: float  # prędkość wylotowa / zejścia z wyrzutni [m/s]
+    mass: float  # masa bez paliwa [kg]
     diameter: float  # [m]
-    cd: float  # drag coefficient
-    propellant_mass: float = 0.0  # [kg], burnt linearly over burn_time
-    thrust: float = 0.0  # [N], along the velocity vector
-    burn_time: float = 0.0  # [s]
+    cd: float
+    MACH_TABLE: ClassVar[tuple[float, ...]]
+    CD_TABLE: ClassVar[tuple[float, ...]]
 
     @property
     def area(self) -> float:
         return math.pi * self.diameter**2 / 4
 
-    def mass_at(self, t: float) -> float:
-        if t < self.burn_time:
-            return self.mass + self.propellant_mass * (1 - t / self.burn_time)
-        return self.mass
+    @abstractmethod
+    def mass_at(self, t: float) -> float: ...
 
     def initial_state(self) -> Vec:
         v0 = self.launch_speed * direction(self.heading, self.elevation)
         return np.concatenate((self.launch_point, v0))
 
-    def acceleration(self, t: float, state: Vec) -> Vec:
-        vel = state[3:]
+    def cd_at(self, vel: Vec) -> float:
+        """
+        Współczynnik oporu aerodynamicznego dla obecnej prędkości
+
+        Applied Ballistics for Long Range Shooting, 3rd ed., Eq. 2.2 (form factor),
+        z krzywą wzorcową z tabeli klasy zamiast G7:
+            i = cd / CD_TABLE[0]
+            cd(M) = i * CD_TABLE(M)
+        """
+        mach = float(np.linalg.norm(vel)) / SPEED_OF_SOUND
+        form_factor = self.cd / self.CD_TABLE[0]
+        return form_factor * float(np.interp(mach, self.MACH_TABLE, self.CD_TABLE))
+
+    def coast_acceleration(self, t: float, s: Vec) -> Vec:
+        """a = g + a_op"""
         m = self.mass_at(t)
-        a = GRAVITY + drag_acceleration(vel, state[2], mass=m, cd=self.cd, area=self.area)
-        if t < self.burn_time:
-            a = a + self.thrust / m * vel / np.linalg.norm(vel)
-        return a
+        return GRAVITY + drag_acceleration(
+            s[3:], air_density(s[2]), self.cd_at(s[3:]), self.area, m
+        )
 
 
-@dataclass(kw_only=True)
+@dataclass(frozen=True, kw_only=True, eq=False)
+class Mortar(Ballistic):
+    # Magier & Merda, PTU 140(4)/2016, Tabela 1 (pomiar, 120 mm)
+    MACH_TABLE: ClassVar[tuple[float, ...]] = (0.7, 0.8, 0.9, 0.95, 1, 1.05, 1.1, 1.2)
+    CD_TABLE: ClassVar[tuple[float, ...]] = (
+        0.1145,
+        0.1206,
+        0.1405,
+        0.2236,
+        0.4357,
+        0.4723,
+        0.4941,
+        0.5176,
+    )
+
+    def mass_at(self, t: float) -> float:
+        return self.mass
+
+    def phases(self) -> list[Phase]:
+        return [Phase(self.t_max, self.coast_acceleration)]
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
+class Rocket(Ballistic):
+    # Aerodynamic Coefficients Prediction for 122 mm Rocket by Using Computational Fluid Dynamics
+    MACH_TABLE: ClassVar[tuple[float, ...]] = (
+        0.2,
+        0.4,
+        0.6,
+        0.8,
+        1.0,
+        1.1,
+        1.2,
+        1.4,
+        1.6,
+        1.8,
+        2.0,
+        2.2,
+    )
+    CD_TABLE: ClassVar[tuple[float, ...]] = (
+        0.46,
+        0.48,
+        0.50,
+        0.54,
+        0.60,
+        0.61,
+        0.61,
+        0.57,
+        0.54,
+        0.51,
+        0.47,
+        0.42,
+    )
+
+    propellant_mass: float  # [kg]
+    thrust: float  # [N]
+    burn_time: float  # [s]
+
+    def mass_at(self, t: float) -> float:
+        """Paliwo spala się liniowo przez `burn_time`, potem masa jest stała."""
+        return self.mass + self.propellant_mass * max(0.0, 1 - t / self.burn_time)
+
+    def boost_acceleration(self, t: float, s: Vec) -> Vec:
+        """a = g + a_op + a_ciąg"""
+        return self.coast_acceleration(t, s) + thrust_acceleration(
+            s[3:], self.thrust, self.mass_at(t)
+        )
+
+    def phases(self) -> list[Phase]:
+        return [
+            Phase(self.burn_time, self.boost_acceleration),
+            Phase(self.t_max, self.coast_acceleration),
+        ]
+
+
+@dataclass(frozen=True, kw_only=True, eq=False)
 class Cruise(Threat):
-    """Powered, steered flyer: climbs to cruise altitude, weaves towards the aim point, dives."""
+    """
+    Pocisk kierowany: wznosi się na wysokość przelotową, kluczy do celu, nurkuje.
+
+    Model kinematyczny zamiast sił: prędkość dąży do zadanej z opóźnieniem response_time
+    i ograniczonym przyspieszeniem.
+    """
 
     aim_point: Vec
     cruise_speed: float  # [m/s]
     cruise_altitude: float  # [m]
-    dive_distance: float  # horizontal distance to aim point where the terminal dive starts [m]
+    dive_distance: float  # odległość pozioma od celu, od której nurkuje [m]
     dive_speed: float  # [m/s]
-    weave_amplitude: float = 0.0  # heading oscillation amplitude [rad]
+    weave_amplitude: float = 0.0  # [rad]
     weave_period: float = 30.0  # [s]
     weave_phase: float = 0.0  # [rad]
-    max_accel: float = 0.5 * G  # manoeuvre limit [m/s^2]
-    response_time: float = 2.0  # how fast velocity converges to the command [s]
+    max_accel: float = 0.5 * G  # [m/s^2]
+    response_time: float = 2.0  # [s]
     dt: float = 0.1
 
     def initial_state(self) -> Vec:
@@ -127,22 +214,26 @@ class Cruise(Threat):
         vz = float(np.clip((self.cruise_altitude - pos[2]) / 5.0, -climb_limit, climb_limit))
         return np.array([self.cruise_speed * math.sin(hdg), self.cruise_speed * math.cos(hdg), vz])
 
-    def acceleration(self, t: float, state: Vec) -> Vec:
-        a = (self.commanded_velocity(t, state[:3]) - state[3:]) / self.response_time
+    def acceleration(self, t: float, s: Vec) -> Vec:
+        a = (self.commanded_velocity(t, s[:3]) - s[3:]) / self.response_time
         norm = float(np.linalg.norm(a))
         if norm > self.max_accel:
             a = a * (self.max_accel / norm)
         return a
 
+    def phases(self) -> list[Phase]:
+        return [Phase(self.t_max, self.acceleration)]
+
 
 @dataclass(frozen=True)
 class Preset:
-    """Ranges to sample threat parameters from. ``(lo, hi)`` tuples are sampled uniformly."""
+    """Przedziały, z których losowane są parametry. Krotki (lo, hi) losowane jednostajnie."""
 
     family: type[Threat]
-    launch_distance: tuple[float, float]  # horizontal distance launch -> aim [m]
+    launch_distance: tuple[float, float]  # odległość pozioma start -> cel [m]
     params: dict[str, tuple[float, float]]
-    # Ballistic only: elevation interval searched to hit the aim point, and aiming error.
+
+    # Tylko Ballistic
     elevation_deg: tuple[float, float] = (0.0, 0.0)
     heading_error_deg: float = 0.0
     elevation_error_deg: float = 0.0
@@ -150,7 +241,7 @@ class Preset:
 
 PRESETS: dict[str, Preset] = {
     "mortar": Preset(
-        family=Ballistic,
+        family=Mortar,
         launch_distance=(1_000.0, 4_000.0),
         params={
             "launch_speed": (250.0, 320.0),
@@ -158,12 +249,12 @@ PRESETS: dict[str, Preset] = {
             "diameter": (0.12, 0.12),
             "cd": (0.28, 0.35),
         },
-        elevation_deg=(45.0, 85.0),  # high-angle fire
+        elevation_deg=(45.0, 85.0),  # ogień stromotorowy
         heading_error_deg=0.5,
         elevation_error_deg=0.5,
     ),
     "rocket_short": Preset(
-        family=Ballistic,
+        family=Rocket,
         launch_distance=(3_000.0, 9_000.0),
         params={
             "launch_speed": (20.0, 30.0),
@@ -175,11 +266,11 @@ PRESETS: dict[str, Preset] = {
             "cd": (0.35, 0.5),
         },
         elevation_deg=(10.0, 45.0),
-        heading_error_deg=2.0,  # crude rockets are inaccurate
+        heading_error_deg=2.0,
         elevation_error_deg=1.0,
     ),
     "rocket_long": Preset(
-        family=Ballistic,
+        family=Rocket,
         launch_distance=(10_000.0, 24_000.0),
         params={
             "launch_speed": (30.0, 40.0),
@@ -212,7 +303,7 @@ PRESETS: dict[str, Preset] = {
         launch_distance=(30_000.0, 65_000.0),
         params={
             "cruise_speed": (220.0, 260.0),
-            "cruise_altitude": (60.0, 200.0),  # flies low
+            "cruise_altitude": (60.0, 200.0),
             "dive_distance": (1_000.0, 2_500.0),
             "dive_speed": (250.0, 280.0),
             "weave_amplitude": (0.0, math.radians(8)),
@@ -224,22 +315,21 @@ PRESETS: dict[str, Preset] = {
 }
 
 
-def horizontal_range(threat: Ballistic, dt: float = 0.1) -> float:
-    traj = threat.fly(dt=dt)
-    d = traj.impact_point - threat.launch_point
+def horizontal_range(threat: Ballistic) -> float:
+    """Zasięg liczony tym samym krokiem, którym pocisk potem leci."""
+    d = threat.fly().impact_point - threat.launch_point
     return math.hypot(d[0], d[1])
 
 
 def solve_elevation(threat: Ballistic, target_range: float, lo: float, hi: float) -> float:
-    """Bisect launch elevation in [lo, hi] (radians) so ``threat`` lands at ``target_range``.
+    """Bisekcja kąta w [lo, hi] (radiany), żeby ``threat`` doleciał na ``target_range``.
 
-    Assumes range is monotonic on the interval. If the target is out of reach the
-    closer end of the interval is returned, so the projectile falls short/long.
+    Zakłada, że zasięg jest monotoniczny w przedziale. Gdy cel jest poza zasięgiem, zwraca
+    bliższy koniec przedziału, więc pocisk spada przed albo za celem.
     """
 
     def err(el: float) -> float:
-        threat.elevation = el
-        return horizontal_range(threat) - target_range
+        return horizontal_range(replace(threat, elevation=el)) - target_range
 
     e_lo, e_hi = err(lo), err(hi)
     if e_lo * e_hi > 0:
@@ -264,11 +354,10 @@ def make_threat(
     launch_time: float = 0.0,
     launch_bearing: float | None = None,
 ) -> Threat:
-    """Sample a threat of ``kind`` launched from a random point and aimed at ``aim_point``.
+    """Losuje zagrożenie typu ``kind`` wystrzelone z losowego miejsca w stronę ``aim_point``.
 
-    ``launch_bearing`` is the compass bearing *from the aim point to the launch site*;
-    random if omitted. Ballistic threats get a realistic aiming error, so they do not
-    land exactly on ``aim_point``.
+    ``launch_bearing`` to kurs *od celu do miejsca startu*; losowy, jeśli brak.
+    Pociski balistyczne dostają błąd celowania, więc nie trafiają dokładnie w ``aim_point``.
     """
     preset = PRESETS[kind]
     params = {k: float(rng.uniform(lo, hi)) for k, (lo, hi) in preset.params.items()}
@@ -278,8 +367,8 @@ def make_threat(
     launch_point = aim_point + dist * direction(launch_bearing, 0.0)
     launch_point[2] = 0.0
 
-    if preset.family is Cruise:
-        return Cruise(
+    if not issubclass(preset.family, Ballistic):
+        return preset.family(
             kind=kind,
             launch_point=launch_point,
             launch_time=launch_time,
@@ -288,7 +377,7 @@ def make_threat(
             **params,
         )
 
-    threat = Ballistic(
+    threat = preset.family(
         kind=kind,
         launch_point=launch_point,
         launch_time=launch_time,
@@ -297,7 +386,9 @@ def make_threat(
         **params,
     )
     lo, hi = (math.radians(e) for e in preset.elevation_deg)
-    threat.elevation = solve_elevation(threat, dist, lo, hi)
-    threat.elevation += math.radians(rng.normal(0, preset.elevation_error_deg))
-    threat.heading += math.radians(rng.normal(0, preset.heading_error_deg))
-    return threat
+    elevation = solve_elevation(threat, dist, lo, hi)
+    return replace(
+        threat,
+        elevation=elevation + math.radians(rng.normal(0, preset.elevation_error_deg)),
+        heading=threat.heading + math.radians(rng.normal(0, preset.heading_error_deg)),
+    )

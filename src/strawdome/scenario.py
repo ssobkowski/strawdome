@@ -1,10 +1,3 @@
-"""Scenario generation and dataset export.
-
-A *scenario* is one attack: a salvo of threats launched at staggered times,
-the ground-truth trajectories, and labels saying where each threat landed and
-whether it hit a protected zone.
-"""
-
 from __future__ import annotations
 
 import csv
@@ -21,8 +14,6 @@ from strawdome.threats import PRESETS, Threat, make_threat
 
 @dataclass(frozen=True)
 class ProtectedZone:
-    """Circle on the ground that we defend (city, base, ...)."""
-
     name: str
     center: tuple[float, float]  # (x, y) [m]
     radius: float  # [m]
@@ -41,7 +32,6 @@ DEFAULT_ZONES = (
 @dataclass(frozen=True)
 class ScenarioConfig:
     zones: tuple[ProtectedZone, ...] = DEFAULT_ZONES
-    # Relative frequency of each threat kind (keys must be in threats.PRESETS).
     kind_weights: dict[str, float] = field(
         default_factory=lambda: {
             "mortar": 1.0,
@@ -67,7 +57,6 @@ class ThreatRecord:
 
     @property
     def is_threat(self) -> bool:
-        """The label: should we intercept this one?"""
         return self.hit_zone is not None
 
 
@@ -128,10 +117,6 @@ def _round(v: Vec | tuple[float, ...]) -> list[float]:
 
 
 def write_dataset(scenarios: list[Scenario], out_dir: Path, truth_period: float = 0.1) -> None:
-    """Write ``scenarios.jsonl`` and ``truth.csv`` into ``out_dir``.
-
-    See AGENTS.md for the file format.
-    """
     out_dir.mkdir(parents=True, exist_ok=True)
     with (
         (out_dir / "scenarios.jsonl").open("w") as meta_f,

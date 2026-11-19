@@ -1,18 +1,7 @@
-"""Core physics: atmosphere, forces and numerical integration.
-
-Conventions (used everywhere in the project):
-
-* SI units: metres, seconds, kilograms, newtons. Angles are radians in code
-  unless a name ends in ``_deg``.
-* Local flat-earth ENU frame: x = east, y = north, z = up. The origin is the
-  centre of the defended area and z = 0 is the ground.
-* A *state* is a 6-vector ``[x, y, z, vx, vy, vz]``.
-"""
-
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -20,41 +9,45 @@ import numpy.typing as npt
 
 type Vec = npt.NDArray[np.float64]
 
-G = 9.80665  # standard gravity [m/s^2]
-GRAVITY = np.array([0.0, 0.0, -G])
-RHO0 = 1.225  # sea-level air density [kg/m^3]
-SCALE_HEIGHT = 8_500.0  # exponential-atmosphere scale height [m]
-
-# (t, state) -> d(state)/dt
+# (t, s) -> ds/dt, s = [x, y, z, vx, vy, vz]
 type Derivative = Callable[[float, Vec], Vec]
+# (t, s) -> a = [ax, ay, az]
+type Acceleration = Callable[[float, Vec], Vec]
+
+
+G = 9.80665  # [m/s^2]
+GRAVITY: Vec = np.array([0.0, 0.0, -G])
+RHO0 = 1.225  # gęstość powietrza przy ziemi [kg/m^3]
+SCALE_HEIGHT = 8430.0  # [m], H = RT/(Mg)
+SPEED_OF_SOUND = 340
 
 
 def air_density(z: float) -> float:
-    """Exponential atmosphere: rho(z) = rho0 * exp(-z / H)."""
-    return RHO0 * math.exp(-max(z, 0.0) / SCALE_HEIGHT)
+    """
+    rho(z) = rho0 * exp(-z / H)
+    https://pl.wikipedia.org/wiki/Wzór_barometryczny
+    """
+    return RHO0 * math.exp(-z / SCALE_HEIGHT)
 
 
-def drag_acceleration(vel: Vec, z: float, *, mass: float, cd: float, area: float) -> Vec:
-    """Quadratic drag, F = -1/2 rho Cd A |v| v, divided by mass."""
-    speed = float(np.linalg.norm(vel))
-    if speed == 0.0:
-        return np.zeros(3)
-    return -0.5 * air_density(z) * cd * area * speed * vel / mass
+def drag_acceleration(v: Vec, rho: float, cd: float, area: float, mass: float) -> Vec:
+    """
+    F_op = 1/2 * rho * Cd * A * |v|^2 * (-v/|v|) = -1/2 * rho * Cd * A * |v|v
+    a_op = F_op / m = -(rho * Cd * A)/(2 * m) * |v|v
+    """
+    k = (rho * cd * area) / (2 * mass)
+    return -k * np.linalg.norm(v) * v
 
 
-def direction(heading: float, elevation: float) -> Vec:
-    """Unit vector for a compass heading (0 = north, clockwise) and elevation above horizon."""
-    ce = math.cos(elevation)
-    return np.array([ce * math.sin(heading), ce * math.cos(heading), math.sin(elevation)])
-
-
-def bearing(src: Vec, dst: Vec) -> float:
-    """Compass bearing from ``src`` to ``dst`` (0 = north, pi/2 = east)."""
-    return math.atan2(dst[0] - src[0], dst[1] - src[1])
+def thrust_acceleration(v: Vec, thrust: float, mass: float) -> Vec:
+    """
+    F_ciąg = T * v/|v|
+    a_ciąg = T/m * v/|v|
+    """
+    return thrust / mass * v / np.linalg.norm(v)
 
 
 def rk4_step(f: Derivative, t: float, s: Vec, dt: float) -> Vec:
-    """One classical 4th-order Runge-Kutta step."""
     k1 = f(t, s)
     k2 = f(t + dt / 2, s + dt / 2 * k1)
     k3 = f(t + dt / 2, s + dt / 2 * k2)
@@ -64,10 +57,8 @@ def rk4_step(f: Derivative, t: float, s: Vec, dt: float) -> Vec:
 
 @dataclass(frozen=True)
 class Trajectory:
-    """Ground-truth flight path: times ``t`` (N,) and states (N, 6)."""
-
-    t: Vec
-    states: Vec
+    t: Vec  # (N,)
+    states: Vec  # (N, 6)
 
     @property
     def pos(self) -> Vec:
@@ -87,32 +78,53 @@ class Trajectory:
 
     @property
     def landed(self) -> bool:
-        """False if the simulation stopped on ``t_max`` before reaching the ground."""
         return bool(abs(self.states[-1, 2]) < 1e-6)
 
     def sample(self, times: Vec) -> Vec:
-        """Linearly interpolated states at ``times`` (must lie within ``t``)."""
         return np.column_stack([np.interp(times, self.t, self.states[:, i]) for i in range(6)])
 
 
-def simulate(f: Derivative, s0: Vec, *, t0: float = 0.0, dt: float, t_max: float) -> Trajectory:
-    """Integrate ``f`` from ``s0`` until the body hits the ground (z < 0) or ``t_max`` elapses.
-
-    The final sample is linearly interpolated to lie exactly on z = 0.
+@dataclass(frozen=True)
+class Phase:
     """
-    ts = [t0]
-    ss = [np.asarray(s0, dtype=float)]
-    t, s = t0, ss[0]
-    while t - t0 < t_max:
-        s_new = rk4_step(f, t, s, dt)
-        if s_new[2] < 0.0:
-            frac = s[2] / (s[2] - s_new[2])
-            s_hit = s + frac * (s_new - s)
-            s_hit[2] = 0.0
-            ts.append(t + frac * dt)
-            ss.append(s_hit)
-            break
-        t, s = t + dt, s_new
-        ts.append(t)
-        ss.append(s)
-    return Trajectory(t=np.array(ts), states=np.array(ss))
+    Fragment lotu
+    """
+
+    end: float  # koniec fazy [s]
+    acceleration: Acceleration  # dostaje czas od początku lotu
+
+
+def _state_derivative(acceleration: Acceleration) -> Derivative:
+    """ds/dt = [v, a(t, s)]"""
+    return lambda t, s: np.concatenate((s[3:], acceleration(t, s)))
+
+
+def simulate_phases(phases: Sequence[Phase], s0: Vec, t0: float, dt: float) -> Trajectory:
+    """
+    RK4 faza po fazie, do ziemi albo do końca ostatniej fazy.
+    """
+    ts, ss = [0.0], [np.asarray(s0, dtype=float)]
+    t, s = 0.0, ss[0]
+    for phase in phases:
+        f = _state_derivative(phase.acceleration)
+        while phase.end - t > 1e-9:
+            last = phase.end - t <= dt
+            h = phase.end - t if last else dt
+            s_new = rk4_step(f, t, s, h)
+            if s_new[2] < 0.0:
+                frac = s[2] / (s[2] - s_new[2])
+                s_hit = s + frac * (s_new - s)
+                s_hit[2] = 0.0
+                ts.append(t + frac * h)
+                ss.append(s_hit)
+                return Trajectory(t0 + np.array(ts), np.array(ss))
+            t = phase.end if last else t + h
+            s = s_new
+            ts.append(t)
+            ss.append(s)
+    return Trajectory(t0 + np.array(ts), np.array(ss))
+
+
+def simulate(f: Derivative, s0: Vec, *, t0: float = 0.0, dt: float, t_max: float) -> Trajectory:
+    """Lot jednofazowy."""
+    return simulate_phases([Phase(t_max, lambda t, s: f(t0 + t, s)[3:])], s0, t0=t0, dt=dt)
