@@ -23,6 +23,7 @@ def main(argv: list[str] | None = None) -> None:
     plot = sub.add_parser("plot", help="simulate one scenario and plot it in 3D")
     plot.add_argument("--seed", type=int, default=0)
     plot.add_argument("--save", type=Path, help="write an image instead of opening a window")
+    plot.add_argument("--target", type=int, help="plot forces of one ballistic threat by id")
 
     args = parser.parse_args(argv)
     if args.command == "generate":
@@ -36,6 +37,18 @@ def main(argv: list[str] | None = None) -> None:
         print(f"  {n_threat} land in a protected zone, {len(records) - n_threat} do not")
         print(f"  -> {args.out}/")
     elif args.command == "plot":
-        from strawdome.plot import plot_scenario
+        from strawdome.plot import plot_scenario, plot_threat
+        from strawdome.threats import Ballistic
 
-        plot_scenario(generate_scenario(0, np.random.default_rng(args.seed)), save=args.save)
+        sc = generate_scenario(0, np.random.default_rng(args.seed))
+        if args.target is None:
+            plot_scenario(sc, save=args.save)
+            return
+        for r in sc.threats:
+            print(f"  #{r.target_id} {r.threat.kind}")
+        if not 0 <= args.target < len(sc.threats):
+            parser.error(f"--target must be 0..{len(sc.threats) - 1}")
+        threat = sc.threats[args.target].threat
+        if not isinstance(threat, Ballistic):
+            parser.error(f"#{args.target} is {threat.kind}, not mortar/rocket")
+        plot_threat(threat, save=args.save)

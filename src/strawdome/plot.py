@@ -3,12 +3,102 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from mpl_toolkits.mplot3d import proj3d
 
+from strawdome.physics import GRAVITY, SPEED_OF_SOUND, Vec, air_density, drag_acceleration
 from strawdome.scenario import Scenario
+from strawdome.threats import Ballistic, Rocket
+
+
+def _show(fig: plt.Figure, save: Path | None) -> None:
+    if save:
+        fig.savefig(save, dpi=120, bbox_inches="tight")
+    else:
+        plt.show()
+
+
+def _wind_label(wind: Vec) -> str:
+    return (
+        f"w = ({wind[0]:.1f}, {wind[1]:.1f}, {wind[2]:.1f}) m/s, "
+        f"|w| = {math.hypot(wind[0], wind[1]):.1f} m/s"
+    )
+
+
+def _rotating_compass(
+    fig: plt.Figure, ax3d: plt.Axes, wind: Vec, rect: tuple[float, float, float, float]
+) -> None:
+    cax = fig.add_axes(rect)
+    cax.set_xlim(-1.5, 1.5)
+    cax.set_ylim(-1.5, 1.5)
+    cax.set_aspect("equal")
+    cax.axis("off")
+    (ring,) = cax.plot([], [], color="0.6", lw=1)
+    n_lbl = cax.text(0, 0, "N", ha="center", va="center", fontsize="small")
+    e_lbl = cax.text(0, 0, "E", ha="center", va="center", fontsize="small")
+    speed = math.hypot(wind[0], wind[1])
+    arrow = (
+        cax.annotate(
+            "", xy=(0, 0), xytext=(0, 0), arrowprops={"arrowstyle": "-|>", "lw": 2, "color": "k"}
+        )
+        if speed > 1e-9
+        else None
+    )
+    theta = np.linspace(0, 2 * math.pi, 73)
+    ring.set_data(np.cos(theta), np.sin(theta))
+    cax.set_title("wind", fontsize="small")
+    w_dir = np.array([wind[0], wind[1]]) / max(speed, 1e-9)
+
+    def update(_event: object = None) -> None:
+        (x0, x1), (y0, y1), (z0, _) = ax3d.get_xlim(), ax3d.get_ylim(), ax3d.get_zlim()
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        xs, ys, _ = proj3d.proj_transform(
+            np.array([cx, cx]),
+            np.array([cy, cy + 0.1 * (y1 - y0)]),
+            np.array([z0, z0]),
+            ax3d.get_proj(),
+        )
+        pix = ax3d.transData.transform(np.column_stack([xs, ys]))
+        north = pix[1] - pix[0]
+        phi = math.atan2(north[1], north[0]) - math.pi / 2
+        c, s_ = math.cos(phi), math.sin(phi)
+        rot = np.array([[c, -s_], [s_, c]])
+        n_lbl.set_position(1.3 * rot @ [0.0, 1.0])
+        e_lbl.set_position(1.3 * rot @ [1.0, 0.0])
+        if arrow is not None:
+            w = rot @ w_dir
+            arrow.xy = tuple(w)
+            arrow.set_position(tuple(-w))
+
+    fig.canvas.draw()
+    update()
+    fig.canvas.mpl_connect("motion_notify_event", lambda e: (update(), fig.canvas.draw_idle()))
+    fig.canvas.mpl_connect("resize_event", update)
+
+
+def _wind_compass(parent: plt.Axes, wind: Vec) -> None:
+    ax = parent.inset_axes((0.02, 0.72, 0.22, 0.22))
+    ax.set_xlim(-1.3, 1.3)
+    ax.set_ylim(-1.3, 1.3)
+    ax.set_aspect("equal")
+    ax.set_xticks([])
+    ax.set_yticks([])
+    ax.add_patch(plt.Circle((0, 0), 1, fill=False, color="0.7"))
+    ax.text(0, 1.1, "N", ha="center", va="bottom", fontsize="small")
+    ax.text(1.1, 0, "E", ha="left", va="center", fontsize="small")
+    speed = math.hypot(wind[0], wind[1])
+    if speed > 1e-9:
+        ax.annotate(
+            "",
+            xy=(wind[0] / speed, wind[1] / speed),
+            xytext=(-wind[0] / speed, -wind[1] / speed),
+            arrowprops={"arrowstyle": "-|>", "lw": 2, "color": "k"},
+        )
+    ax.set_title(f"wind {speed:.1f} m/s", fontsize="small")
 
 
 def plot_scenario(sc: Scenario, save: Path | None = None) -> None:
@@ -32,12 +122,115 @@ def plot_scenario(sc: Scenario, save: Path | None = None) -> None:
         ax.plot(*pos.T, color=color, label=f"#{r.target_id} {r.threat.kind}")
         ax.scatter(*pos[-1], marker="x", s=60, color=color)
 
+    _rotating_compass(fig, ax, sc.wind, (0.78, 0.04, 0.18, 0.18))
+
     ax.set_xlabel("east [km]")
     ax.set_ylabel("north [km]")
     ax.set_zlabel("up [km]")
-    ax.set_title(f"scenario {sc.scenario_id}: red = lands in a protected zone")
+    ax.set_title(
+        f"scenario {sc.scenario_id}: red = lands in a protected zone\n{_wind_label(sc.wind)}"
+    )
     ax.legend(loc="upper left", fontsize="small")
-    if save:
-        fig.savefig(save, dpi=120, bbox_inches="tight")
-    else:
-        plt.show()
+    _show(fig, save)
+
+
+def plot_threat(threat: Ballistic, save: Path | None = None) -> None:
+    km = 1e-3
+    traj = threat.fly()
+    calm = replace(threat, wind=np.zeros(3)).fly()
+    t = traj.t - threat.launch_time
+    rocket = isinstance(threat, Rocket)
+
+    v_rel = traj.vel - threat.wind
+    speed = np.linalg.norm(traj.vel, axis=1)
+    airspeed = np.linalg.norm(v_rel, axis=1)
+    mach = airspeed / SPEED_OF_SOUND
+    cd = np.array([threat.cd_at(v) for v in v_rel])
+    mass = np.array([threat.mass_at(ti) for ti in t])
+    drag = np.array(
+        [
+            np.linalg.norm(drag_acceleration(v, air_density(z), c, threat.area, m))
+            for v, z, c, m in zip(v_rel, traj.pos[:, 2], cd, mass, strict=True)
+        ]
+    )
+    thrust = (
+        np.where(t < threat.burn_time, threat.thrust / mass, 0.0) if rocket else np.zeros_like(t)
+    )
+
+    fig = plt.figure(figsize=(16, 9))
+    fig.suptitle(
+        f"{threat.kind}: cd={threat.cd:.2f}, m={threat.mass:.1f} kg, {_wind_label(threat.wind)}"
+    )
+
+    ax = fig.add_subplot(2, 3, 1, projection="3d")
+    ax.plot(*(traj.pos * km).T, color="tab:red", label="with wind")
+    ax.plot(*(calm.pos * km).T, color="tab:gray", ls="--", label="same aim, no wind")
+    ax.set_xlabel("east [km]")
+    ax.set_ylabel("north [km]")
+    ax.set_zlabel("up [km]")
+    ax3d = ax
+    ax.legend(fontsize="small")
+
+    ax = fig.add_subplot(2, 3, 2)
+    ax.plot(traj.pos[:, 0] * km, traj.pos[:, 1] * km, color="tab:red", label="with wind")
+    ax.plot(
+        calm.pos[:, 0] * km,
+        calm.pos[:, 1] * km,
+        color="tab:gray",
+        ls="--",
+        label="same aim, no wind",
+    )
+    ax.scatter(*traj.impact_point[:2] * km, marker="x", color="tab:red")
+    ax.scatter(*calm.impact_point[:2] * km, marker="x", color="tab:gray")
+    drift = float(np.linalg.norm(traj.impact_point - calm.impact_point))
+    ax.set_title(f"top view, impact shift {drift:.0f} m")
+    ax.set_xlabel("east [km]")
+    ax.set_ylabel("north [km]")
+    ax.set_aspect("equal", adjustable="datalim")
+    ax.legend(fontsize="small", loc="lower right")
+    _wind_compass(ax, threat.wind)
+
+    ax = fig.add_subplot(2, 3, 3)
+    ground = np.hypot(*(traj.pos[:, :2] - threat.launch_point[:2]).T)
+    ax.plot(ground * km, traj.pos[:, 2] * km, color="tab:red")
+    ax.set_title("side view")
+    ax.set_xlabel("ground distance [km]")
+    ax.set_ylabel("altitude [km]")
+
+    ax = fig.add_subplot(2, 3, 4)
+    ax.plot(t, speed, label="|v| ground")
+    ax.plot(t, airspeed, ls="--", label="|v - w| air")
+    ax.set_xlabel("t [s]")
+    ax.set_ylabel("speed [m/s]")
+    ax.legend(fontsize="small", loc="upper right")
+    tw = ax.twinx()
+    tw.plot(t, mach, color="tab:purple", alpha=0.6)
+    tw.axhline(1.0, color="tab:purple", ls=":", lw=1)
+    tw.set_ylabel("Mach", color="tab:purple")
+    ax.set_title("speed and Mach")
+
+    ax = fig.add_subplot(2, 3, 5)
+    ax.plot(t, cd, color="tab:orange")
+    ax.set_title("Cd(M)")
+    ax.set_xlabel("t [s]")
+    ax.set_ylabel("Cd")
+
+    ax = fig.add_subplot(2, 3, 6)
+    ax.plot(t, np.full_like(t, np.linalg.norm(GRAVITY)), label="gravity")
+    ax.plot(t, drag, label="drag")
+    if rocket:
+        ax.plot(t, thrust, label="thrust")
+    ax.set_yscale("log")
+    ax.set_title("acceleration magnitudes")
+    ax.set_xlabel("t [s]")
+    ax.set_ylabel("[m/s²]")
+    ax.legend(fontsize="small")
+
+    if rocket:
+        for a in fig.axes[3:]:
+            a.axvline(threat.burn_time, color="k", ls=":", lw=1)
+
+    fig.tight_layout()
+    pos = ax3d.get_position()
+    _rotating_compass(fig, ax3d, threat.wind, (pos.x0 - 0.02, pos.y1 - 0.1, 0.1, 0.1))
+    _show(fig, save)

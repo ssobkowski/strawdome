@@ -46,6 +46,7 @@ class ScenarioConfig:
     p_aim_at_zone: float = 0.6  # chance a threat is aimed inside a zone (it may still miss)
     open_area_radius: float = 20_000.0  # other aim points are uniform in this disc
     attacker_sector: tuple[float, float] = (0.0, 2 * math.pi)  # bearings launches come from
+    wind_speed: tuple[float, float] = (0.0, 8.0)  # [m/s], poziomy, losowy kierunek
 
 
 @dataclass
@@ -64,6 +65,7 @@ class ThreatRecord:
 class Scenario:
     scenario_id: int
     config: ScenarioConfig
+    wind: Vec
     threats: list[ThreatRecord]
 
 
@@ -83,6 +85,10 @@ def generate_scenario(
         if k not in PRESETS:
             raise ValueError(f"unknown threat kind {k!r}")
 
+    wind_dir = float(rng.uniform(0, 2 * math.pi))
+    wind = float(rng.uniform(*config.wind_speed)) * np.array(
+        [math.sin(wind_dir), math.cos(wind_dir), 0.0]
+    )  # jeden wiatr na cały scenariusz
     n = int(rng.integers(config.salvo_size[0], config.salvo_size[1] + 1))
     launch_bearing = float(rng.uniform(*config.attacker_sector))  # one launch area per salvo
     records: list[ThreatRecord] = []
@@ -99,12 +105,13 @@ def generate_scenario(
             aim_point=aim,
             launch_time=float(rng.uniform(0, config.salvo_duration)),
             launch_bearing=launch_bearing + float(rng.normal(0, math.radians(10))),
+            wind=wind,
         )
         traj = threat.fly()
         hit = next((z.name for z in config.zones if z.contains(traj.impact_point)), None)
         records.append(ThreatRecord(target_id, threat, traj, hit))
 
-    return Scenario(scenario_id, config, records)
+    return Scenario(scenario_id, config, wind, records)
 
 
 def generate_dataset(n: int, seed: int = 0, config: ScenarioConfig | None = None) -> list[Scenario]:
@@ -128,6 +135,7 @@ def write_dataset(scenarios: list[Scenario], out_dir: Path, truth_period: float 
         for sc in scenarios:
             meta = {
                 "scenario_id": sc.scenario_id,
+                "wind": _round(sc.wind),
                 "zones": [
                     {"name": z.name, "center": list(z.center), "radius": z.radius}
                     for z in sc.config.zones

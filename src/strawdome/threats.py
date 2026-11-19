@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import ClassVar
 
 import numpy as np
@@ -66,6 +66,7 @@ class Ballistic(Threat):
     mass: float  # masa bez paliwa [kg]
     diameter: float  # [m]
     cd: float
+    wind: Vec = field(default_factory=lambda: np.zeros(3))
     MACH_TABLE: ClassVar[tuple[float, ...]]
     CD_TABLE: ClassVar[tuple[float, ...]]
 
@@ -96,8 +97,9 @@ class Ballistic(Threat):
     def coast_acceleration(self, t: float, s: Vec) -> Vec:
         """a = g + a_op"""
         m = self.mass_at(t)
+        v_rel = s[3:] - self.wind
         return GRAVITY + drag_acceleration(
-            s[3:], air_density(s[2]), self.cd_at(s[3:]), self.area, m
+            v_rel, air_density(s[2]), self.cd_at(v_rel), self.area, m
         )
 
 
@@ -165,8 +167,9 @@ class Rocket(Ballistic):
 
     def boost_acceleration(self, t: float, s: Vec) -> Vec:
         """a = g + a_op + a_ciąg"""
+        v_rel = s[3:] - self.wind
         return self.coast_acceleration(t, s) + thrust_acceleration(
-            s[3:], self.thrust, self.mass_at(t)
+            v_rel, self.thrust, self.mass_at(t)
         )
 
     def phases(self) -> list[Phase]:
@@ -346,6 +349,20 @@ def solve_elevation(threat: Ballistic, target_range: float, lo: float, hi: float
     return (lo + hi) / 2
 
 
+def solve_aim(threat: Ballistic, aim_point: Vec, lo: float, hi: float) -> Ballistic:
+    d = aim_point - threat.launch_point
+    target_range = math.hypot(d[0], d[1])
+    target_bearing = bearing(threat.launch_point, aim_point)
+    for _ in range(5):
+        el = solve_elevation(threat, target_range, lo, hi)
+        threat = replace(threat, elevation=el)
+        impact = threat.fly().impact_point
+        err = bearing(threat.launch_point, impact) - target_bearing
+        err = (err + math.pi) % (2 * math.pi) - math.pi
+        threat = replace(threat, heading=threat.heading - err)
+    return threat
+
+
 def make_threat(
     kind: str,
     rng: np.random.Generator,
@@ -353,17 +370,18 @@ def make_threat(
     aim_point: Vec,
     launch_time: float = 0.0,
     launch_bearing: float | None = None,
+    wind: Vec | None = None,
 ) -> Threat:
-    """Losuje zagrożenie typu ``kind`` wystrzelone z losowego miejsca w stronę ``aim_point``.
-
-    ``launch_bearing`` to kurs *od celu do miejsca startu*; losowy, jeśli brak.
-    Pociski balistyczne dostają błąd celowania, więc nie trafiają dokładnie w ``aim_point``.
+    """
+    Losuje zagrożenie typu ``kind`` wystrzelone z losowego miejsca w stronę ``aim_point``.
     """
     preset = PRESETS[kind]
     params = {k: float(rng.uniform(lo, hi)) for k, (lo, hi) in preset.params.items()}
     dist = float(rng.uniform(*preset.launch_distance))
     if launch_bearing is None:
         launch_bearing = float(rng.uniform(0, 2 * math.pi))
+    if wind is None:
+        wind = np.zeros(3)
     launch_point = aim_point + dist * direction(launch_bearing, 0.0)
     launch_point[2] = 0.0
 
@@ -383,12 +401,13 @@ def make_threat(
         launch_time=launch_time,
         heading=bearing(launch_point, aim_point),
         elevation=0.0,
+        wind=wind,
         **params,
     )
     lo, hi = (math.radians(e) for e in preset.elevation_deg)
-    elevation = solve_elevation(threat, dist, lo, hi)
+    threat = solve_aim(threat, aim_point, lo, hi)
     return replace(
         threat,
-        elevation=elevation + math.radians(rng.normal(0, preset.elevation_error_deg)),
+        elevation=threat.elevation + math.radians(rng.normal(0, preset.elevation_error_deg)),
         heading=threat.heading + math.radians(rng.normal(0, preset.heading_error_deg)),
     )
