@@ -47,7 +47,7 @@ class RadarEstimate:
 @dataclass(frozen=True)
 class Measurement:
     t: float
-    position: Vec
+    position: Vec  # [x, y, z], metres
 
 
 def measure_trajectory(

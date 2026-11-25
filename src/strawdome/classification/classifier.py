@@ -32,11 +32,19 @@ def extract_features(measurements: Sequence[Measurement]) -> Vec:
     )
 
 
+def random_wind(rng: np.random.Generator, max_speed: float = 8.0) -> Vec:
+    """Poziomy wiatr jak w ScenarioConfig.wind_speed: losowa prędkość i kierunek."""
+    direction = rng.uniform(0, 2 * np.pi)
+    return rng.uniform(0, max_speed) * np.array([np.sin(direction), np.cos(direction), 0.0])
+
+
 def make_dataset(n_per_kind: int, rng: np.random.Generator) -> tuple[Vec, Vec]:
     features, labels = [], []
     for kind in KINDS:
         for _ in range(n_per_kind):
-            trajectory = make_threat(kind, rng, aim_point=np.zeros(3)).fly()
+            trajectory = make_threat(
+                kind, rng, aim_point=np.zeros(3), wind=random_wind(rng)
+            ).fly()
             measurements = list(measure_trajectory(trajectory, rng))
             last_start = max(1, len(measurements) - 20)
             start = 0 if rng.random() < 0.5 else int(rng.integers(0, last_start))

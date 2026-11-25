@@ -31,16 +31,25 @@ This version observes one object without missed detections or false alarms.
 air drag in its motion model and estimates the drag coefficient `beta = Cd * A / m` of each threat.
 `predict` uses that `beta` when it gets an `EkfEstimate`.
 
+`EkfConfig(wind=...)` passes a known wind (e.g. `Scenario.wind`); drag uses velocity relative to the air.
+Wind is not estimated: its effect on acceleration is far below radar noise, so it is unobservable.
+
+`EkfConfig(motion="cruise")` switches to a constant-velocity model for drones and cruise missiles
+(`motion_for_kind(kind)` picks it from the threat kind, e.g. the classifier output). For those,
+`predict` extrapolates a straight line and reports the first protected zone the ground track
+crosses, or the ground hit if the threat is already diving.
+
 ### How to use
 
 There is `examples/predictor.py` which shows how predictor handles threat movement prediction.
 
 ```bash
 uv run python examples/predictor.py
-    --kind=<mortar, rocket_short, rocket_long>
-    --filter=<ekf, radar>
-    --seed=<integer>
-    --save=<string>.png
+    --kind <mortar, rocket_short, rocket_long, drone, cruise_missile>
+    --wind <wx> <wy>
+    --filter <ekf, radar>
+    --seed <integer>
+    --save <string>.png
 ```
 
 Example:
@@ -49,6 +58,8 @@ Example:
 uv run python examples/predictor.py
     --kind rocket_short
     --seed 3
+    --filter ekf
+    --wind 8 5
     --save out.png
 ```
 
