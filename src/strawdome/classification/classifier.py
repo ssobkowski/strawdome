@@ -5,6 +5,7 @@ from pathlib import Path
 
 import joblib
 import numpy as np
+from joblib import Parallel, delayed
 from sklearn.ensemble import RandomForestClassifier
 
 from strawdome.physics import GRAVITY, Vec
@@ -12,7 +13,8 @@ from strawdome.radar import Measurement, measure_trajectory
 from strawdome.threats import PRESETS, make_threat
 
 KINDS = tuple(PRESETS)
-WINDOWS = (1.0, 2.0, 3.0, 5.0, 10.0)
+WINDOWS = (1.0, 2.0, 3.0, 5.0, 10.0, 15.0, 20.0)
+N_FEATURES = 7
 
 
 def extract_features(measurements: Sequence[Measurement]) -> Vec:
@@ -28,6 +30,8 @@ def extract_features(measurements: Sequence[Measurement]) -> Vec:
             np.linalg.norm(accel), # przyspieszenie
             np.linalg.norm(accel - GRAVITY), # przyspieszenie minus grawitacja (czy zagrożenie przyspiesza w dół szybciej niż grawitacja)
             t_end - measurements[0].t, # czas trwania pomiarów
+            positions[-1, 2] - positions[0, 2], # zmiana wysokości
+            positions[:, 2].max(), # maksymalna wysokość
         ]
     )
 
@@ -38,23 +42,32 @@ def random_wind(rng: np.random.Generator, max_speed: float = 8.0) -> Vec:
     return rng.uniform(0, max_speed) * np.array([np.sin(direction), np.cos(direction), 0.0])
 
 
-def make_dataset(n_per_kind: int, rng: np.random.Generator) -> tuple[Vec, Vec]:
-    features, labels = [], []
-    for kind in KINDS:
-        for _ in range(n_per_kind):
-            trajectory = make_threat(
-                kind, rng, aim_point=np.zeros(3), wind=random_wind(rng)
-            ).fly()
-            measurements = list(measure_trajectory(trajectory, rng))
-            last_start = max(1, len(measurements) - 20)
-            start = 0 if rng.random() < 0.5 else int(rng.integers(0, last_start))
-            for window in WINDOWS:
-                t0 = measurements[start].t
-                selected = [m for m in measurements[start:] if m.t - t0 <= window]
-                if selected[-1].t - t0 < window:
-                    break
-                features.append(extract_features(selected))
-                labels.append(kind)
+def make_sample(kind: str, rng: np.random.Generator) -> list[Vec]:
+    trajectory = make_threat(
+        kind, rng, aim_point=np.zeros(3), wind=random_wind(rng), aim=False
+    ).fly()
+    measurements = list(measure_trajectory(trajectory, rng))
+    last_start = max(1, len(measurements) - 20)
+    start = 0 if rng.random() < 0.5 else int(rng.integers(0, last_start))
+    features = []
+    for window in WINDOWS:
+        t0 = measurements[start].t
+        selected = [m for m in measurements[start:] if m.t - t0 <= window]
+        if selected[-1].t - t0 < window:
+            break
+        features.append(extract_features(selected))
+    return features
+
+
+def make_dataset(
+    n_per_kind: int, rng: np.random.Generator, n_jobs: int = -1
+) -> tuple[Vec, Vec]:
+    kinds = [kind for kind in KINDS for _ in range(n_per_kind)]
+    samples = Parallel(n_jobs=n_jobs)(
+        delayed(make_sample)(kind, r) for kind, r in zip(kinds, rng.spawn(len(kinds)), strict=True)
+    )
+    features = [f for sample in samples for f in sample]
+    labels = [kind for kind, sample in zip(kinds, samples, strict=True) for _ in sample]
     return np.array(features), np.array(labels)
 
 

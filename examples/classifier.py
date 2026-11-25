@@ -8,6 +8,7 @@ from sklearn.metrics import confusion_matrix
 
 from strawdome.classification.classifier import (
     KINDS,
+    N_FEATURES,
     WINDOWS,
     load_model,
     make_dataset,
@@ -22,12 +23,14 @@ def main() -> None:
     parser.add_argument("--retrain", action="store_true")
     args = parser.parse_args()
 
-    if args.retrain or not args.model.exists():
+    model = None if args.retrain or not args.model.exists() else load_model(args.model)
+    if model is not None and model.n_features_in_ != N_FEATURES:
+        model = None
+    if model is None:
         model = train(*make_dataset(100, np.random.default_rng(5)))
         save_model(model, args.model)
         print(f"trained and saved {args.model}")
     else:
-        model = load_model(args.model)
         print(f"loaded {args.model}")
 
     features, labels = make_dataset(50, np.random.default_rng(6))
@@ -39,7 +42,7 @@ def main() -> None:
         mask = np.isclose(windows, window)
         print(f"{window:10.0f} {np.mean(predicted[mask] == labels[mask]):9.2f} {mask.sum():8d}")
 
-    for window in (1.0, 3.0, 5.0, 10.0):
+    for window in (1.0, 3.0, 5.0, 10.0, 15.0, 20.0):
         mask = np.isclose(windows, window)
         print(f"\nconfusion matrix after {window:.0f} s (rows = true, columns = predicted)")
         matrix = confusion_matrix(labels[mask], predicted[mask], labels=KINDS)
