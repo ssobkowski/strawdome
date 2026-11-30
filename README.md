@@ -20,7 +20,32 @@ It samples noisy positions every 0.5 s by default, from launch until before the 
 `RadarConfig` controls the scan period and noise parameters.
 Velocity starts at zero with high uncertainty and settles over the first few measurements.
 The constant-velocity model is a first approximation for accelerating objects.
-This version observes one object without missed detections or false alarms.
+`measure_trajectory` and the optional linear tracker keep their original one-object
+sampling, with the scan clock starting at launch.
+
+To inspect radar coverage and position errors for multiple simulated objects:
+
+```bash
+uv run python examples/radar_scenario.py --max-range 12000 --detection-probability 0.85
+```
+
+Use `--save radar.png` to save the figure. The demo shows detections, missed scans for
+objects within range, and scans outside range. It reports time from launch to first
+detection and the longest interval between consecutive detections for each target.
+
+`scan_scenario(scenario, rng, config)` yields `RadarScan` objects on a common clock
+anchored at scenario time zero. It emits every tick from the earliest launch to before
+the last flight ends, including empty scans. It checks each airborne object's 3D
+distance from `RadarConfig.radar_position` against `max_range`, then applies
+`detection_probability` per visible object per scan. The library defaults are unlimited
+range and certain detection. Detected positions use the existing Gaussian position
+noise and stay in the shared ENU coordinate frame.
+
+Each `RadarDetection` contains a simulator `target_id` and an unchanged `Measurement`
+with `t` and `position`. IDs are local to the scenario. To feed the EKF or classifier,
+group `detection.measurement` by `detection.target_id` in scan order. Keep the original
+timestamps and pass each object's measurements separately. The EKF needs two measurements
+to start. The classifier's quadratic fit needs at least three distinct measurement times.
 
 ## Predictor
 
