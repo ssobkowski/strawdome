@@ -104,3 +104,17 @@ uv run python examples/classifier.py
     --retrain
     --model <path/to/model.joblib>
 ```
+
+## Pipeline
+
+### How to run example
+
+```bash
+uv run python examples/scenario_tracking.py
+    --seed SEED
+    --radar-seed RADAR_SEED
+    --max-range MAX_RANGE
+    --detection-probability DETECTION_PROBABILITY
+    --model MODEL
+    --salvo-size MIN MAX
+```
