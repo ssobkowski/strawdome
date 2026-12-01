@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from bisect import bisect_left
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -18,6 +20,11 @@ class PredictorConfig:
     cruise_horizon: float = 1_800.0
     max_dive_distance: float = 3_000.0
     dive_distance: float = 1_500.0
+    cruise_window: float = 90.0
+    fast_cruise_window: float = 45.0
+    fast_cruise_speed: float = 150.0
+    dive_confirm: float = 2.0
+    dive_imminent: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -39,9 +46,14 @@ def predict(
     estimate: RadarEstimate,
     zones: tuple[ProtectedZone, ...],
     config: PredictorConfig | None = None,
+    history: Sequence[RadarEstimate] | None = None,
 ) -> Prediction:
     config = config or PredictorConfig()
     if isinstance(estimate, EkfEstimate) and estimate.motion == "cruise":
+        if history and not dive_confirmed(history, config):
+            fast = np.hypot(*estimate.state[3:5]) > config.fast_cruise_speed
+            window = config.fast_cruise_window if fast else config.cruise_window
+            estimate = smooth_cruise(estimate, history, window)
         return predict_cruise(estimate, zones, config)
     beta = estimate.beta if isinstance(estimate, EkfEstimate) else config.beta
     wind = estimate.wind if isinstance(estimate, EkfEstimate) else np.zeros(3)
@@ -55,6 +67,36 @@ def predict(
     path = simulate(f, estimate.state, t0=estimate.t, dt=config.dt, t_max=config.t_max)
     zone = next((z.name for z in zones if z.contains(path.impact_point)), None)
     return Prediction(path, path.impact_point, path.impact_time, zone)
+
+
+def is_diving(estimate: RadarEstimate, config: PredictorConfig) -> bool:
+    p, v = estimate.state[:3], estimate.state[3:]
+    if v[2] >= 0:
+        return False
+    ground = p + v * (-p[2] / v[2])
+    return float(np.hypot(*(ground[:2] - p[:2]))) <= config.max_dive_distance
+
+
+def dive_confirmed(history: Sequence[RadarEstimate], config: PredictorConfig) -> bool:
+    last = history[-1]
+    now = last.t
+    if is_diving(last, config) and -last.state[2] / last.state[5] <= config.dive_imminent:
+        return True
+    if now - history[0].t < config.dive_confirm:
+        return False
+    start = bisect_left(history, now - config.dive_confirm, key=lambda e: e.t)
+    return all(is_diving(e, config) for e in history[start:])
+
+
+def smooth_cruise(
+    estimate: EkfEstimate, history: Sequence[RadarEstimate], window: float
+) -> EkfEstimate:
+    velocity = estimate.state[3:].copy()
+    old = history[bisect_left(history, estimate.t - window, key=lambda e: e.t)]
+    if estimate.t - history[0].t >= window and estimate.t > old.t:
+        velocity = (estimate.state[:3] - old.state[:3]) / (estimate.t - old.t)
+    velocity[2] = 0.0
+    return replace(estimate, state=np.concatenate((estimate.state[:3], velocity)))
 
 
 def predict_cruise(
@@ -72,19 +114,25 @@ def predict_cruise(
 
     v_h2 = float(v[0] ** 2 + v[1] ** 2)
     zone_hit = False
+    best = None
     miss = None
     for z in zones:
         if v_h2 == 0:
             break
         c = np.array(z.center)
-        t_c = float(np.clip((c - p[:2]) @ v[:2] / v_h2, 0.0, horizon))
+        offset = c - p[:2]
+        t_c = float(np.clip(offset @ v[:2] / v_h2, 0.0, horizon))
         closest = p + v * t_c
         gap = float(np.hypot(*(closest[:2] - c))) - z.radius
         if gap <= 0 and t_c < t_hit:
-            t_hit, impact, zone_hit = t_c, closest, True
+            angle = abs(np.arctan2(v[0] * offset[1] - v[1] * offset[0], v[:2] @ offset))
+            if best is None or angle < best[0]:
+                best = (angle, t_c, closest)
         elif gap > 0 and (miss is None or gap < miss[0]):
             miss = (gap, t_c, closest)
 
+    if best is not None:
+        t_hit, impact, zone_hit = best[1], best[2], True
     if not zone_hit and miss is not None and miss[1] < t_hit:
         t_hit, impact = miss[1], miss[2]
 

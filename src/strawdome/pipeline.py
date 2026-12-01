@@ -63,7 +63,10 @@ def track_scenario(
             wind=tuple(float(w) for w in scenario.wind),
         )
         estimates = list(track_ekf(measurements, config))
-        predictions = [predict(e, scenario.config.zones) for e in estimates]
+        predictions = [
+            predict(e, scenario.config.zones, history=estimates[: i + 1])
+            for i, e in enumerate(estimates)
+        ]
         tracks[target_id] = Track(
             target_id, measurements, kind, probabilities, estimates, predictions
         )
