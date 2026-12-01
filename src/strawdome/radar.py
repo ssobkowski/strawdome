@@ -6,7 +6,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 from stonesoup.models.measurement.linear import LinearGaussian
@@ -26,6 +26,9 @@ if TYPE_CHECKING:
     from strawdome.scenario import Scenario
 
 
+type RadarVisibility = Literal["visible", "out_of_range", "out_of_sector"]
+
+
 @dataclass(frozen=True)
 class RadarConfig:
     scan_period: float = 0.5  # [s]
@@ -34,7 +37,10 @@ class RadarConfig:
     initial_velocity_std: float = 500.0  # [m/s]
     radar_position: tuple[float, float, float] = (0.0, 0.0, 0.0)  # ENU [m]
     max_range: float | None = None  # slant range [m]; None means unlimited
-    detection_probability: float = 1.0  # per in-range target per scan
+    detection_probability: float = 1.0  # baseline per target per scan
+    edge_detection_probability: float | None = None  # at max_range; None keeps a constant rate
+    azimuth_center_deg: float = 0.0  # clockwise from north [deg]
+    azimuth_width_deg: float = 360.0  # total horizontal width [deg]
 
     def __post_init__(self) -> None:
         for name in ("scan_period", "position_std", "initial_velocity_std"):
@@ -51,10 +57,44 @@ class RadarConfig:
             raise ValueError("max_range must be finite and positive or None")
         if not 0 <= self.detection_probability <= 1:
             raise ValueError("detection_probability must be between 0 and 1")
+        if self.edge_detection_probability is not None:
+            if self.max_range is None:
+                raise ValueError("edge_detection_probability requires a finite max_range")
+            if not 0 <= self.edge_detection_probability <= self.detection_probability:
+                raise ValueError(
+                    "edge_detection_probability must be between 0 and detection_probability"
+                )
+        if not math.isfinite(self.azimuth_center_deg):
+            raise ValueError("azimuth_center_deg must be finite")
+        if not 0 < self.azimuth_width_deg <= 360:
+            raise ValueError("azimuth_width_deg must be greater than 0 and at most 360")
 
     def in_range(self, position: Vec) -> bool:
         """Check whether a true ENU position is within configured 3D range."""
         return self.max_range is None or math.dist(self.radar_position, position) <= self.max_range
+
+    def coverage(self, position: Vec) -> tuple[RadarVisibility, float]:
+        """Return geometric visibility and detection probability for a true ENU position."""
+        if not self.in_range(position):
+            return "out_of_range", 0.0
+
+        if self.azimuth_width_deg < 360:
+            east = position[0] - self.radar_position[0]
+            north = position[1] - self.radar_position[1]
+            if east != 0 or north != 0:
+                azimuth = math.degrees(math.atan2(east, north))
+                offset = math.remainder(azimuth - self.azimuth_center_deg % 360, 360)
+                # Keep the sector boundary inclusive despite angle rounding.
+                if abs(offset) > self.azimuth_width_deg / 2 + 1e-12:
+                    return "out_of_sector", 0.0
+
+        near = self.detection_probability
+        edge = self.edge_detection_probability
+        if edge is None or self.max_range is None:
+            return "visible", near
+
+        fraction = math.dist(self.radar_position, position) / self.max_range
+        return "visible", (1 - fraction) * near + fraction * edge
 
 
 @dataclass(frozen=True)
@@ -107,8 +147,8 @@ def scan_scenario(
     """Scan all targets at multiples of scan_period relative to scenario time zero.
 
     Yield every scan from the earliest launch until before the last flight ends,
-    including scans without detections. Check each target's flight interval and
-    range before applying independent detection probability and measurement noise.
+    including scans without detections. Check each target's flight interval,
+    range and sector before drawing a detection and applying measurement noise.
     """
     if not scenario.threats:
         return
@@ -129,9 +169,10 @@ def scan_scenario(
             if not trajectory.t[0] <= t < trajectory.t[-1]:
                 continue
             position = trajectory.sample(sample_time)[0, :3]
-            if not config.in_range(position):
+            visibility, probability = config.coverage(position)
+            if visibility != "visible":
                 continue
-            if config.detection_probability < 1 and rng.random() >= config.detection_probability:
+            if probability < 1 and rng.random() >= probability:
                 continue
             measurement = _noisy_measurement(t, position, rng, config.position_std)
             detections.append(RadarDetection(record.target_id, measurement))
