@@ -85,9 +85,67 @@ def test_visibility_uses_3d_distance_from_configured_radar_before_noise() -> Non
     )  # The observed position may be outside the range boundary.
 
 
-def test_missed_detections_and_noise_repeat_with_the_same_seed() -> None:
+def test_detection_probability_interpolates_in_3d_up_to_the_range_limit() -> None:
+    config = RadarConfig(
+        radar_position=(1.0, 2.0, 3.0),
+        max_range=100.0,
+        detection_probability=0.9,
+        edge_detection_probability=0.5,
+    )
+
+    assert config.coverage(np.array([1.0, 2.0, 3.0])) == ("visible", 0.9)
+    visibility, probability = config.coverage(np.array([1.0, 32.0, 43.0]))
+    assert visibility == "visible"
+    assert probability == pytest.approx(0.7)
+    assert config.coverage(np.array([1.0, 62.0, 83.0])) == ("visible", 0.5)
+    assert config.coverage(np.array([1.0, 62.0, 84.0])) == ("out_of_range", 0.0)
+
+
+def test_sector_includes_both_boundaries_across_north_and_points_directly_above() -> None:
+    config = RadarConfig(
+        radar_position=(100.0, -200.0, 20.0), azimuth_center_deg=350.0, azimuth_width_deg=60.0
+    )
+    for angle, expected in (
+        (319.0, "out_of_sector"),
+        (320.0, "visible"),
+        (350.0, "visible"),
+        (0.0, "visible"),
+        (20.0, "visible"),
+        (21.0, "out_of_sector"),
+    ):
+        radians = np.deg2rad(angle)
+        position = np.array([100.0 + 500 * np.sin(radians), -200.0 + 500 * np.cos(radians), 20.0])
+        assert config.coverage(position)[0] == expected
+    assert config.coverage(np.array([100.0, -200.0, 500.0])) == ("visible", 1.0)
+
+
+def test_scans_use_sector_and_range_dependent_probability_before_adding_noise() -> None:
+    scenario = make_scan_scenario(
+        (0, stationary(0.0, 1.0, (0.0, 0.0, 0.0))),
+        (1, stationary(0.0, 1.0, (0.0, 100.0, 0.0))),
+        (2, stationary(0.0, 1.0, (0.0, -10.0, 0.0))),
+        (3, stationary(0.0, 1.0, (0.0, -101.0, 0.0))),
+    )
+    previous_config = RadarConfig(max_range=100.0)
+    config = RadarConfig(max_range=100.0, edge_detection_probability=0.0, azimuth_width_deg=60.0)
+
+    baseline = list(scan_scenario(scenario, np.random.default_rng(2), previous_config))
+    filtered = list(scan_scenario(scenario, np.random.default_rng(2), config))
+
+    assert [[d.target_id for d in scan.detections] for scan in baseline] == [[0, 1, 2]] * 2
+    assert [[d.target_id for d in scan.detections] for scan in filtered] == [[0]] * 2
+    assert config.coverage(np.array([0.0, 100.0, 0.0])) == ("visible", 0.0)
+    assert config.coverage(np.array([0.0, -101.0, 0.0])) == ("out_of_range", 0.0)
+
+
+@pytest.mark.parametrize("edge_probability", [None, 0.25])
+def test_missed_detections_and_noise_repeat_with_the_same_seed(
+    edge_probability: float | None,
+) -> None:
     scenario = make_scan_scenario((42, stationary(0.0, 30.0, (1.0, 2.0, 3.0))))
-    config = RadarConfig(detection_probability=0.5)
+    config = RadarConfig(
+        max_range=10.0, detection_probability=0.5, edge_detection_probability=edge_probability
+    )
     a = list(scan_scenario(scenario, np.random.default_rng(2), config))
     b = list(scan_scenario(scenario, np.random.default_rng(2), config))
     zero_probability = RadarConfig(detection_probability=0.0)
@@ -107,7 +165,12 @@ def test_missed_detections_and_noise_repeat_with_the_same_seed() -> None:
 
 def test_scan_visibility_settings_leave_single_trajectory_measurements_unchanged() -> None:
     trajectory = straight_trajectory()
-    config = RadarConfig(max_range=1.0, detection_probability=0.0)
+    config = RadarConfig(
+        max_range=1.0,
+        detection_probability=0.0,
+        edge_detection_probability=0.0,
+        azimuth_width_deg=1.0,
+    )
     baseline = list(measure_trajectory(trajectory, np.random.default_rng(2)))
     measurements = list(measure_trajectory(trajectory, np.random.default_rng(2), config))
 
@@ -131,6 +194,14 @@ def test_scan_visibility_settings_leave_single_trajectory_measurements_unchanged
         {"detection_probability": -0.1},
         {"detection_probability": 1.1},
         {"detection_probability": float("nan")},
+        {"edge_detection_probability": 0.5},
+        {"max_range": 100.0, "edge_detection_probability": -0.1},
+        {"max_range": 100.0, "detection_probability": 0.5, "edge_detection_probability": 0.6},
+        {"max_range": 100.0, "edge_detection_probability": float("nan")},
+        {"azimuth_center_deg": float("inf")},
+        {"azimuth_width_deg": 0.0},
+        {"azimuth_width_deg": 360.1},
+        {"azimuth_width_deg": float("nan")},
     ],
 )
 def test_rejects_invalid_config(options: dict) -> None:

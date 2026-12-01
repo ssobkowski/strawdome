@@ -29,17 +29,22 @@ To inspect radar coverage and position errors for multiple simulated objects:
 uv run python examples/radar_scenario.py --max-range 12000 --detection-probability 0.85
 ```
 
-Use `--save radar.png` to save the figure. The demo shows detections, missed scans for
-objects within range, and scans outside range. It reports time from launch to first
-detection and the longest interval between consecutive detections for each target.
+Use `--save radar.png` to save the figure. The demo distinguishes detections, missed
+scans within coverage, and scans outside the range or horizontal sector. It reports
+time from launch to first detection and the longest interval between consecutive
+detections for each target.
 
 `scan_scenario(scenario, rng, config)` yields `RadarScan` objects on a common clock
 anchored at scenario time zero. It emits every tick from the earliest launch to before
 the last flight ends, including empty scans. It checks each airborne object's 3D
-distance from `RadarConfig.radar_position` against `max_range`, then applies
-`detection_probability` per visible object per scan. The library defaults are unlimited
-range and certain detection. Detected positions use the existing Gaussian position
-noise and stay in the shared ENU coordinate frame.
+distance from `RadarConfig.radar_position` against `max_range` and the azimuth against
+the horizontal sector. `azimuth_center_deg` is measured clockwise from north and
+`azimuth_width_deg` is the full sector width. Within coverage the probability is
+`detection_probability`, or interpolates towards `edge_detection_probability` at
+`max_range` when the edge value is provided. The library defaults are unlimited range,
+360-degree coverage and certain detection. Detected positions use the existing Gaussian
+position noise and stay in the shared ENU coordinate frame. See [the radar handoff](RADAR_HANDOFF.md)
+for CLI options, examples and the EKF integration.
 
 Each `RadarDetection` contains a simulator `target_id` and an unchanged `Measurement`
 with `t` and `position`. IDs are local to the scenario. To feed the EKF or classifier,

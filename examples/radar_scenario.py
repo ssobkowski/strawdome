@@ -17,7 +17,18 @@ def main() -> None:
     parser.add_argument("--radar-seed", type=int, default=4, help="Detection and noise seed")
     parser.add_argument("--radar-position", nargs=3, type=float, default=(0.0, 0.0, 0.0))
     parser.add_argument("--max-range", type=float, default=12_000.0, help="3D range in metres")
-    parser.add_argument("--detection-probability", type=float, default=0.85)
+    parser.add_argument(
+        "--detection-probability", type=float, default=0.85, help="Baseline detection probability"
+    )
+    parser.add_argument(
+        "--edge-detection-probability", type=float, help="Detection probability at maximum range"
+    )
+    parser.add_argument(
+        "--azimuth-center-deg", type=float, default=0.0, help="Degrees clockwise from north"
+    )
+    parser.add_argument(
+        "--azimuth-width-deg", type=float, default=360.0, help="Full width of the sector in degrees"
+    )
     parser.add_argument("--save", type=Path, help="Save the plot instead of opening a window")
     args = parser.parse_args()
 
@@ -26,6 +37,9 @@ def main() -> None:
             radar_position=tuple(args.radar_position),
             max_range=args.max_range,
             detection_probability=args.detection_probability,
+            edge_detection_probability=args.edge_detection_probability,
+            azimuth_center_deg=args.azimuth_center_deg,
+            azimuth_width_deg=args.azimuth_width_deg,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -43,22 +57,33 @@ def main() -> None:
             tracks[detection.target_id].append(detection.measurement)
 
     fig, (coverage, errors) = plt.subplots(2, 1, sharex=True, figsize=(12, 7), layout="constrained")
+    probability = f"{config.detection_probability:g}"
+    if config.edge_detection_probability is not None:
+        probability += f" to {config.edge_detection_probability:g} at range limit"
+    print(
+        f"Range: {args.max_range:g} m, detection probability: {probability}, "
+        f"sector centre: {config.azimuth_center_deg % 360:g}°, width: {config.azimuth_width_deg:g}°"
+    )
     print(f"Scans: {len(scans)}, empty: {sum(not scan.detections for scan in scans)}")
-    print("Target   In range   Detected   Missed   First detection [s]*   Max gap [s]**")
+    print("Target    Out of range   Out of sector   Detected   Missed   First [s]*   Max gap [s]**")
 
     for row, record in enumerate(scenario.threats):
         trajectory = record.trajectory
         active = times[(times >= trajectory.t[0]) & (times < trajectory.t[-1])]
-        in_range_mask = np.array(
-            [config.in_range(position) for position in trajectory.sample(active)[:, :3]], dtype=bool
+        visibility = np.array(
+            [config.coverage(position)[0] for position in trajectory.sample(active)[:, :3]],
+            dtype=str,
         )
-        visible = active[in_range_mask]
+        out_of_range = active[visibility == "out_of_range"]
+        out_of_sector = active[visibility == "out_of_sector"]
+        visible = active[visibility == "visible"]
         detections = tracks[record.target_id]
         detected_times = np.array([m.t for m in detections])
         missed = visible[~np.isin(visible, detected_times)]
 
         for ticks, color, marker, label in (
-            (active[~in_range_mask], "0.7", ".", "Out of range"),
+            (out_of_range, "0.7", ".", "Out of range"),
+            (out_of_sector, "tab:purple", "|", "Out of sector"),
             (missed, "tab:orange", "x", "Missed"),
             (detected_times, "tab:blue", ".", "Detected"),
         ):
@@ -74,8 +99,8 @@ def main() -> None:
         delay = f"{detected_times[0] - trajectory.t[0]:.2f}" if detections else "—"
         gap = f"{np.diff(detected_times).max():.2f}" if len(detections) >= 2 else "—"
         print(
-            f"#{record.target_id:<6} {len(visible):>8} {len(detections):>10} {len(missed):>8}"
-            f" {delay:>22} {gap:>15}"
+            f"#{record.target_id:<6} {len(out_of_range):>14} {len(out_of_sector):>15}"
+            f" {len(detections):>10} {len(missed):>8} {delay:>12} {gap:>15}"
         )
 
         if detections:
@@ -90,7 +115,7 @@ def main() -> None:
         range(len(scenario.threats)), [f"#{r.target_id} {r.threat.kind}" for r in scenario.threats]
     )
     coverage.invert_yaxis()
-    coverage.legend(ncol=3, loc="upper right")
+    coverage.legend(ncol=4, loc="upper right")
     errors.set(xlabel="Scenario time [s]", ylabel="3D position error [m]")
     if errors.lines:
         errors.legend()
