@@ -371,6 +371,7 @@ def make_threat(
     launch_time: float = 0.0,
     launch_bearing: float | None = None,
     wind: Vec | None = None,
+    aim: bool = True,
 ) -> Threat:
     """
     Losuje zagrożenie typu ``kind`` wystrzelone z losowego miejsca w stronę ``aim_point``.
@@ -405,7 +406,10 @@ def make_threat(
         **params,
     )
     lo, hi = (math.radians(e) for e in preset.elevation_deg)
-    threat = solve_aim(threat, aim_point, lo, hi)
+    if aim:
+        threat = solve_aim(threat, aim_point, lo, hi)
+    else:
+        threat = replace(threat, elevation=float(rng.uniform(lo, hi)))
     return replace(
         threat,
         elevation=threat.elevation + math.radians(rng.normal(0, preset.elevation_error_deg)),

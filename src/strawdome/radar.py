@@ -1,4 +1,4 @@
-"""Single-object position measurements and Kalman filtering with Stone Soup."""
+"""Simulated radar scans, position measurements, and an optional linear tracker."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import math
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 
 import numpy as np
 from stonesoup.models.measurement.linear import LinearGaussian
@@ -21,6 +22,9 @@ from stonesoup.updater.kalman import KalmanUpdater
 
 from strawdome.physics import Trajectory, Vec
 
+if TYPE_CHECKING:
+    from strawdome.scenario import Scenario
+
 
 @dataclass(frozen=True)
 class RadarConfig:
@@ -28,6 +32,9 @@ class RadarConfig:
     position_std: float = 20.0  # measurement noise [m]
     process_noise: float = 100.0  # velocity diffusion [m^2/s^3]
     initial_velocity_std: float = 500.0  # [m/s]
+    radar_position: tuple[float, float, float] = (0.0, 0.0, 0.0)  # ENU [m]
+    max_range: float | None = None  # slant range [m]; None means unlimited
+    detection_probability: float = 1.0  # per in-range target per scan
 
     def __post_init__(self) -> None:
         for name in ("scan_period", "position_std", "initial_velocity_std"):
@@ -36,6 +43,18 @@ class RadarConfig:
                 raise ValueError(f"{name} must be finite and positive")
         if not math.isfinite(self.process_noise) or self.process_noise < 0:
             raise ValueError("process_noise must be finite and non-negative")
+        if len(self.radar_position) != 3 or not all(map(math.isfinite, self.radar_position)):
+            raise ValueError("radar_position must contain three finite coordinates")
+        if self.max_range is not None and (
+            not math.isfinite(self.max_range) or self.max_range <= 0
+        ):
+            raise ValueError("max_range must be finite and positive or None")
+        if not 0 <= self.detection_probability <= 1:
+            raise ValueError("detection_probability must be between 0 and 1")
+
+    def in_range(self, position: Vec) -> bool:
+        """Check whether a true ENU position is within configured 3D range."""
+        return self.max_range is None or math.dist(self.radar_position, position) <= self.max_range
 
 
 @dataclass(frozen=True)
@@ -47,16 +66,77 @@ class RadarEstimate:
 @dataclass(frozen=True)
 class Measurement:
     t: float
-    position: Vec
+    position: Vec  # [x, y, z], metres
+
+
+@dataclass(frozen=True)
+class RadarDetection:
+    """A measurement labelled by the simulator's target ID within one scenario."""
+
+    target_id: int
+    measurement: Measurement
+
+
+@dataclass(frozen=True)
+class RadarScan:
+    """All detections made at one time on the shared scenario clock."""
+
+    t: float
+    detections: tuple[RadarDetection, ...]
+
+
+def _noisy_measurement(
+    t: float, position: Vec, rng: np.random.Generator, position_std: float
+) -> Measurement:
+    return Measurement(t, position + rng.normal(0.0, position_std, size=3))
 
 
 def measure_trajectory(
     trajectory: Trajectory, rng: np.random.Generator, config: RadarConfig | None = None
 ) -> Iterator[Measurement]:
+    """Sample one trajectory at launch-relative intervals without scan visibility rules."""
     config = config or RadarConfig()
     for t in np.arange(trajectory.t[0], trajectory.t[-1], config.scan_period):
         position = trajectory.sample(np.array([t]))[0, :3]
-        yield Measurement(float(t), position + rng.normal(0.0, config.position_std, size=3))
+        yield _noisy_measurement(float(t), position, rng, config.position_std)
+
+
+def scan_scenario(
+    scenario: Scenario, rng: np.random.Generator, config: RadarConfig | None = None
+) -> Iterator[RadarScan]:
+    """Scan all targets at multiples of scan_period relative to scenario time zero.
+
+    Yield every scan from the earliest launch until before the last flight ends,
+    including scans without detections. Check each target's flight interval and
+    range before applying independent detection probability and measurement noise.
+    """
+    if not scenario.threats:
+        return
+
+    config = config or RadarConfig()
+    start = min(record.trajectory.t[0] for record in scenario.threats)
+    end = max(record.trajectory.t[-1] for record in scenario.threats)
+    period = config.scan_period
+    for tick in range(math.floor(start / period), math.ceil(end / period) + 1):
+        t = tick * period
+        if not start <= t < end:
+            continue
+
+        sample_time = np.array([t])
+        detections = []
+        for record in scenario.threats:
+            trajectory = record.trajectory
+            if not trajectory.t[0] <= t < trajectory.t[-1]:
+                continue
+            position = trajectory.sample(sample_time)[0, :3]
+            if not config.in_range(position):
+                continue
+            if config.detection_probability < 1 and rng.random() >= config.detection_probability:
+                continue
+            measurement = _noisy_measurement(t, position, rng, config.position_std)
+            detections.append(RadarDetection(record.target_id, measurement))
+
+        yield RadarScan(t, tuple(detections))
 
 
 def track_trajectory(

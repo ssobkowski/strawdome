@@ -6,7 +6,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from strawdome.prediction.ekf import track_ekf
+from strawdome.prediction.ekf import EkfConfig, motion_for_kind, track_ekf
 from strawdome.prediction.predictor import predict
 from strawdome.radar import measure_trajectory, track_trajectory
 from strawdome.scenario import DEFAULT_ZONES
@@ -18,8 +18,9 @@ def main() -> None:
     parser.add_argument(
         "--kind",
         default="mortar",
-        choices=[k for k, p in PRESETS.items() if p.elevation_deg[1] > 0],
+        choices=list(PRESETS),
     )
+    parser.add_argument("--wind", type=float, nargs=2, default=(0.0, 0.0), metavar=("WX", "WY"))
     parser.add_argument("--filter", default="ekf", choices=["ekf", "radar"])
     parser.add_argument("--seed", type=int, default=3)
     parser.add_argument("--save", type=Path)
@@ -28,9 +29,11 @@ def main() -> None:
     rng = np.random.default_rng(args.seed)
     zone = DEFAULT_ZONES[0]
     aim = np.array([zone.center[0], zone.center[1], 0.0])
-    trajectory = make_threat(args.kind, rng, aim_point=aim, launch_time=5.0).fly()
+    wind = np.array([*args.wind, 0.0])
+    trajectory = make_threat(args.kind, rng, aim_point=aim, launch_time=5.0, wind=wind).fly()
     if args.filter == "ekf":
-        estimates = list(track_ekf(measure_trajectory(trajectory, rng)))
+        config = EkfConfig(motion=motion_for_kind(args.kind), wind=tuple(wind))
+        estimates = list(track_ekf(measure_trajectory(trajectory, rng), config))
     else:
         estimates = list(track_trajectory(trajectory, rng))
     predictions = [predict(e, DEFAULT_ZONES) for e in estimates]
@@ -47,17 +50,17 @@ def main() -> None:
             print(f"{e.t:7.1f} {err:15.0f} {dt_err:13.2f} {p.zone}")
 
     fig = plt.figure(figsize=(13, 6))
-    ax = fig.add_subplot(1, 2, 1, projection="3d")
+    ax = fig.add_subplot(1, 2, 1, projection="3d", computed_zorder=False)
     km = 1e-3
-    ax.plot(*(trajectory.pos * km).T, color="black", label="true path")
     est_pos = np.array([e.state[:3] for e in estimates]) * km
     ax.scatter(*est_pos.T, s=6, color="tab:orange", label="radar estimates")
     colors = ["tab:blue", "tab:red", "tab:purple", "tab:cyan", "tab:brown"]
     for color, i in zip(colors, np.linspace(0, len(predictions) - 1, 5, dtype=int), strict=True):
         path = predictions[i].path.pos * km
-        ax.plot(*path.T, "--", lw=2.5, color=color, label=f"prediction at t={estimates[i].t:.0f}s")
+        ax.plot(*path.T, "--", lw=1.5, alpha=0.7, color=color, label=f"prediction at t={estimates[i].t:.0f}s")
         ax.scatter(*path[0], marker="o", s=40, color=color)
         ax.scatter(*path[-1], marker="x", s=70, color=color)
+    ax.plot(*(trajectory.pos * km).T, color="black", lw=1.2, zorder=10, label="true path")
     theta = np.linspace(0, 2 * np.pi, 100)
     ax.plot(
         (zone.center[0] + zone.radius * np.sin(theta)) * km,
