@@ -25,6 +25,14 @@ def main(argv: list[str] | None = None) -> None:
     plot.add_argument("--save", type=Path, help="write an image instead of opening a window")
     plot.add_argument("--target", type=int, help="plot forces of one ballistic threat by id")
 
+    sim = sub.add_parser("simulate", help="run closed-loop defense simulation and plot in 3D")
+    sim.add_argument("--seed", type=int, default=8)
+    sim.add_argument("--radar-seed", type=int, default=18)
+    sim.add_argument("--model", type=Path, default=Path("models/classifier.joblib"))
+    sim.add_argument("--animate", action="store_true", help="play back the simulation in 3D")
+    sim.add_argument("--speed", type=float, default=5.0, help="playback speed multiplier")
+    sim.add_argument("--save", type=Path, help="write an image or animation instead of opening a window")
+
     args = parser.parse_args(argv)
     if args.command == "generate":
         scenarios = generate_dataset(args.n, seed=args.seed)
@@ -52,3 +60,35 @@ def main(argv: list[str] | None = None) -> None:
         if not isinstance(threat, Ballistic):
             parser.error(f"#{args.target} is {threat.kind}, not mortar/rocket")
         plot_threat(threat, save=args.save)
+    elif args.command == "simulate":
+        from strawdome.classification.classifier import load_model, make_dataset, save_model, train
+        from strawdome.pipeline import run_simulation
+        from strawdome.plot import animate_simulation, plot_simulation
+        from strawdome.scenario import ScenarioConfig
+
+        if args.model.exists():
+            model = load_model(args.model)
+        else:
+            print(f"{args.model} not found; training quick demo classifier...")
+            X, y = make_dataset(20, np.random.default_rng(2026), n_jobs=1)
+            model = train(X, y)
+            save_model(model, args.model)
+
+        sc = generate_scenario(
+            0,
+            np.random.default_rng(args.seed),
+            ScenarioConfig(salvo_size=(4, 7), p_aim_at_zone=0.8),
+        )
+        result = run_simulation(sc, model, radar_rng=np.random.default_rng(args.radar_seed))
+        hits = sum(e.hit for e in result.events)
+        misses = sum(not e.hit for e in result.events)
+        print(f"shots: {len(result.commands)}, hits: {hits}, misses: {misses}")
+        for rec in sc.threats:
+            status = "HIT" if rec.target_id in result.intercepted_ids else (
+                f"IMPACT ({rec.hit_zone})" if rec.hit_zone else "safe"
+            )
+            print(f"  #{rec.target_id} {rec.threat.kind:15s} -> {status}")
+        if args.animate:
+            animate_simulation(result, speed=args.speed, save=args.save)
+        else:
+            plot_simulation(result, save=args.save)

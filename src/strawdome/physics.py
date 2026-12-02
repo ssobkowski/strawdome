@@ -99,6 +99,33 @@ def _state_derivative(acceleration: Acceleration) -> Derivative:
     return lambda t, s: np.concatenate((s[3:], acceleration(t, s)))
 
 
+def step_phase(phase: Phase, t: float, s: Vec, h: float) -> tuple[float, Vec, bool]:
+    """
+    Returns ``(new_t, new_s, hit_ground)``.
+    """
+    s_new = rk4_step(_state_derivative(phase.acceleration), t, s, h)
+    if s_new[2] < 0.0:
+        frac = float(s[2] / (s[2] - s_new[2]))
+        s_hit = s + frac * (s_new - s)
+        s_hit[2] = 0.0
+        return t + frac * h, s_hit, True
+    return t + h, s_new, False
+
+
+def step_phases(phases: Sequence[Phase], t: float, s: Vec, dt: float) -> tuple[float, Vec, bool]:
+    remaining = dt
+    while remaining > 1e-9:
+        phase = next((p for p in phases if t < p.end - 1e-9), None)
+        if phase is None:
+            return t, s, True
+        h = min(remaining, phase.end - t)
+        t, s, hit = step_phase(phase, t, s, h)
+        if hit:
+            return t, s, True
+        remaining -= h
+    return t, s, t >= phases[-1].end - 1e-9
+
+
 def simulate_phases(phases: Sequence[Phase], s0: Vec, t0: float, dt: float) -> Trajectory:
     """
     RK4 faza po fazie, do ziemi albo do końca ostatniej fazy.
@@ -106,22 +133,16 @@ def simulate_phases(phases: Sequence[Phase], s0: Vec, t0: float, dt: float) -> T
     ts, ss = [0.0], [np.asarray(s0, dtype=float)]
     t, s = 0.0, ss[0]
     for phase in phases:
-        f = _state_derivative(phase.acceleration)
         while phase.end - t > 1e-9:
             last = phase.end - t <= dt
             h = phase.end - t if last else dt
-            s_new = rk4_step(f, t, s, h)
-            if s_new[2] < 0.0:
-                frac = s[2] / (s[2] - s_new[2])
-                s_hit = s + frac * (s_new - s)
-                s_hit[2] = 0.0
-                ts.append(t + frac * h)
-                ss.append(s_hit)
-                return Trajectory(t0 + np.array(ts), np.array(ss))
-            t = phase.end if last else t + h
+            t_new, s_new, hit = step_phase(phase, t, s, h)
+            t = phase.end if (last and not hit) else t_new
             s = s_new
             ts.append(t)
             ss.append(s)
+            if hit:
+                return Trajectory(t0 + np.array(ts), np.array(ss))
     return Trajectory(t0 + np.array(ts), np.array(ss))
 
 
