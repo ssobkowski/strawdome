@@ -18,6 +18,20 @@ class Celowanie:
     azymut: float
     kat_lufy: float
     czas_spotkania: float
+    predkosc_poczatkowa: tuple[float, float, float] | None = None
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.azymut) or not -180.0 <= self.azymut <= 180.0:
+            raise ValueError("Azymut celowania musi należeć do [-180, 180] stopni.")
+        if not math.isfinite(self.kat_lufy) or not 0.0 <= self.kat_lufy <= 90.0:
+            raise ValueError("Kąt lufy celowania musi należeć do [0, 90] stopni.")
+        if not math.isfinite(self.czas_spotkania):
+            raise ValueError("Czas spotkania musi być skończony.")
+        if self.predkosc_poczatkowa is not None and (
+            len(self.predkosc_poczatkowa) != 3
+            or not all(math.isfinite(skladowa) for skladowa in self.predkosc_poczatkowa)
+        ):
+            raise ValueError("Prędkość początkowa musi zawierać trzy skończone liczby.")
 
 
 def wyznacz_celowanie(

@@ -23,6 +23,7 @@ from strawdome.prediction.predictor import Prediction, predict
 from strawdome.radar import Measurement, RadarConfig, RadarScan, scan_scenario
 from strawdome.scenario import ProtectedZone, Scenario
 
+from .balistyka import ModelPocisku
 from .dzialko import Dzialko, StanDzialka, Strzal
 from .kontrakty import (
     DecyzjaPlanisty,
@@ -32,6 +33,7 @@ from .kontrakty import (
     WynikStrzalu,
 )
 from .planista import KonfiguracjaPlanisty, PlanistaObrony
+from .sterownik import SterownikDzialka
 from .symulacja_strzalu import ParametryPocisku, lot_pocisku, sprawdz_trafienie
 
 
@@ -161,6 +163,9 @@ class SterownikObrony:
         self.model = model
         self.strefy = strefy
         self.planista = planista
+        self.sterownik_dzialka = SterownikDzialka(
+            planista.dzialko, planista=planista
+        )
         self.radar_config = radar_config or RadarConfig()
         if len(wiatr) != 3 or not all(math.isfinite(x) for x in wiatr):
             raise ValueError("Wiatr musi zawierać trzy skończone składowe.")
@@ -168,6 +173,7 @@ class SterownikObrony:
         self.konfiguracja = konfiguracja or KonfiguracjaIntegracji()
         self._sledzenia: dict[int, _Sledzenie] = {}
         self._zneutralizowane: set[int] = set()
+        self._oczekujace_komendy: list[KomendaStrzalu] = []
 
     @property
     def czas(self) -> float:
@@ -183,15 +189,27 @@ class SterownikObrony:
             raise ValueError("Nie można cofnąć zegara sterownika.")
         if czas <= self.czas + 1e-12:
             return ()
-        return self.planista.krok(czas - self.czas)
+        komendy = self.sterownik_dzialka.krok_do(czas)
+        oczekujace = tuple(self._oczekujace_komendy)
+        self._oczekujace_komendy.clear()
+        return (*oczekujace, *komendy)
 
     def zglos_wynik(self, wynik: WynikStrzalu) -> DecyzjaPlanisty:
         """Przekaż fizyczny wynik strzału i zakończ śledzenie po trafieniu."""
-        decyzja = self.planista.zglos_wynik(wynik)
+        self.sterownik_dzialka.opublikuj_wynik(wynik)
+        self.sterownik_dzialka.przetworz_zdarzenia_do(wynik.czas)
+        self._oczekujace_komendy.extend(self.sterownik_dzialka.pobierz_komendy())
+        decyzja = self.planista.decyzja
         if wynik.status is StatusWynikuStrzalu.TRAFIENIE:
             self._zneutralizowane.add(wynik.cel_id)
             self._sledzenia.pop(wynik.cel_id, None)
         return decyzja
+
+    def pobierz_komendy(self) -> tuple[KomendaStrzalu, ...]:
+        """Pobierz komendy powstałe po wyniku fizycznym."""
+        komendy = tuple(self._oczekujace_komendy)
+        self._oczekujace_komendy.clear()
+        return komendy
 
     def przetworz_skan(self, skan: RadarScan) -> AktualizacjaObrony:
         """Przetwórz jeden skan bez korzystania z przyszłych pomiarów."""
@@ -230,15 +248,15 @@ class SterownikObrony:
         ]
         for cel_id in wygasle:
             self._sledzenia.pop(cel_id)
-            self.planista.usun_prognoze(cel_id)
+            self.sterownik_dzialka.usun_prognoze(skan.t, cel_id)
 
         prognozy = []
         for cel_id in sorted(zmienione):
             prognoza = self._aktualizuj_sledzenie(cel_id, self._sledzenia[cel_id])
             if prognoza is not None:
                 prognozy.append(prognoza)
-        self.planista.aktualizuj_prognozy(prognozy)
-        natychmiastowe = self.planista.wykonaj_gotowe()
+        self.sterownik_dzialka.przetworz_prognozy(skan.t, prognozy)
+        natychmiastowe = self.sterownik_dzialka.pobierz_komendy()
         return self.migawka(nowe_komendy=(*komendy, *natychmiastowe))
 
     def migawka(
@@ -301,7 +319,7 @@ class SterownikObrony:
         if len(predykcja.path.t) < 2 or predykcja.path.impact_time <= koniec + 1e-9:
             # Predyktor zwraca taki tor, gdy estymowany obiekt jest już przy ziemi.
             # Nie jest to okno przechwycenia, więc usuń ewentualny starszy plan.
-            self.planista.usun_prognoze(cel_id)
+            self.sterownik_dzialka.usun_prognoze(koniec, cel_id)
             return None
         wartosc = self.konfiguracja.wartosci_stref.get(
             predykcja.zone or "", self.konfiguracja.domyslna_wartosc_strefy
@@ -458,6 +476,7 @@ def uruchom_lokalna_symulacje(
     konfiguracja_planisty: KonfiguracjaPlanisty | None = None,
     konfiguracja_integracji: KonfiguracjaIntegracji | None = None,
     konfiguracja_fizyki: KonfiguracjaLokalnejFizyki | None = None,
+    model_pocisku: ModelPocisku | None = None,
 ) -> PrzebiegObrony:
     """Uruchom lokalny test radar → predykcja → działko → kolizja."""
     radar_config = radar_config or RadarConfig()
@@ -465,7 +484,9 @@ def uruchom_lokalna_symulacje(
     identyfikatory = [rekord.target_id for rekord in scenario.threats]
     if len(identyfikatory) != len(set(identyfikatory)):
         raise ValueError("Scenariusz zawiera powtórzone identyfikatory celów.")
-    planista = PlanistaObrony(dzialko or Dzialko(), konfiguracja_planisty)
+    planista = PlanistaObrony(
+        dzialko or Dzialko(), konfiguracja_planisty, model_pocisku=model_pocisku
+    )
     sterownik = SterownikObrony(
         model,
         scenario.config.zones,
@@ -496,6 +517,7 @@ def uruchom_lokalna_symulacje(
                 if oczekujace and oczekujace[0][0] <= sterownik.czas + 1e-9:
                     _, _, wynik = heapq.heappop(oczekujace)
                     sterownik.zglos_wynik(wynik)
+                    zaplanuj(sterownik.pobierz_komendy())
                     wyniki.append(wynik)
                     continue
             if sterownik.czas < czas - 1e-12:

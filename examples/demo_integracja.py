@@ -18,6 +18,7 @@ from strawdome.dzialko import (
     KonfiguracjaIntegracji,
     KonfiguracjaLokalnejFizyki,
     KonfiguracjaPlanisty,
+    UproszczonyModelPocisku,
     uruchom_lokalna_symulacje,
     zapisz_przebieg_jsonl,
 )
@@ -95,6 +96,11 @@ def main() -> None:
         ),
         konfiguracja_fizyki=KonfiguracjaLokalnejFizyki(
             promien_neutralizacji=30.0,
+        ),
+        model_pocisku=UproszczonyModelPocisku(
+            predkosc_wylotowa=900.0,
+            czas_lotu_max=60.0,
+            typ="interceptor",
         ),
     )
     zapisz_przebieg_jsonl(przebieg, args.output)

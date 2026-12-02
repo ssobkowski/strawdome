@@ -14,6 +14,12 @@ predykcji, sterowanie uproszczonym działkiem oraz przygotowanie komendy strzał
 - przyjmuje `WynikStrzalu` i po trafieniu oznacza cel jako zneutralizowany oraz
   usuwa go z aktywnego planu, a po chybieniu może zaplanować ponowienie.
 
+Produkcyjny punkt wejścia stanowi `SterownikDzialka`. Przyjmuje gotowe
+`PrognozaCelu` przez `przetworz_prognozy()` albo przez thread-safe kolejkę
+`opublikuj_prognozy()` / `przetworz_zdarzenia_do()`. Nie przyjmuje skanów
+radaru, nie uruchamia klasyfikatora ani predyktora. `SterownikObrony` pozostaje
+adapterem demonstracyjnym starego przepływu radarowego.
+
 `KomendaStrzalu` zawiera identyfikatory działka, celu i strzału, czas,
 pozycję wylotową, prędkość początkową, kąty oraz przewidywany punkt i czas
 przechwycenia.
@@ -40,9 +46,10 @@ w wygenerowanym scenariuszu. Na tej podstawie tworzy `WynikStrzalu`, który
 wraca do planisty. Mechanizm ten służy do testów i pozwala uruchomić cały
 przepływ bez zewnętrznego modelu fizycznego.
 
-Prędkość w `ParametryPocisku` jest obowiązkowa. W lokalnym teście musi być
-podana jawnie i odpowiadać `KonfiguracjaPlanisty.predkosc_pocisku`; dzięki temu
-planista i zastępcza fizyka nie użyją przypadkiem różnych wartości domyślnych.
+W demonstracji parametry planowania pochodzą z jednego
+`UproszczonyModelPocisku`, który jest przekazany do planisty. Lokalny backend
+kolizji odczytuje prędkość początkową bezpośrednio z `KomendaStrzalu`; nie
+utrzymuje osobnej prędkości tego samego pocisku.
 
 Nie należy rozstrzygać rzeczywistego trafienia przez porównanie pocisku tylko
 z trajektorią przewidywaną. Taki wynik oznaczałby jedynie przewidywane, a nie
@@ -69,9 +76,14 @@ Do połączenia trzeba również uzgodnić:
 - przekazanie `WynikStrzalu` do `PlanistaObrony.zglos_wynik()`.
 
 Wynik musi wskazywać ten sam `strzal_id` i `cel_id` co komenda oraz nie może
-poprzedzać strzału. Przed przekazaniem wyniku z przyszłej chwili należy
-przesunąć wspólny zegar przez `SterownikObrony.krok_do(wynik.czas)`; zwrócone
-przez ten krok komendy także trzeba przekazać modelowi fizycznemu.
+poprzedzać strzału. Sterownik produkcyjny porządkuje zdarzenia po czasie;
+integrator publikuje wynik przez `SterownikDzialka.opublikuj_wynik()` i wywołuje
+`przetworz_zdarzenia_do(wynik.czas)`.
+
+Domyślny `UproszczonyModelPocisku` używa stałej prędkości. Złożony model może
+dodatkowo udostępnić metodę `wyznacz_celowanie(...)`, zwracającą `Celowanie`
+z własnym `predkosc_poczatkowa`; wtedy planista użyje solvera opartego na
+propagatorze modelu zamiast uproszczonego wzoru.
 
 Planista nie wymaga przebudowy niezależnie od wybranego wariantu. Zmienia się
 jedynie backend odpowiedzialny za fizykę i utworzenie `WynikStrzalu`.

@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .balistyka import ModelPocisku, UproszczonyModelPocisku
 from .celowanie import Celowanie, wyznacz_celowanie
 from .dzialko import Dzialko, StanDzialka
 from .kontrakty import (
@@ -93,9 +94,16 @@ class PlanistaObrony:
         self,
         dzialko: Dzialko,
         konfiguracja: KonfiguracjaPlanisty | None = None,
+        *,
+        model_pocisku: ModelPocisku | None = None,
     ) -> None:
         self.dzialko = dzialko
         self.konfiguracja = konfiguracja or KonfiguracjaPlanisty()
+        self.model_pocisku = model_pocisku or UproszczonyModelPocisku(
+            predkosc_wylotowa=self.konfiguracja.predkosc_pocisku,
+            czas_lotu_max=self.konfiguracja.czas_lotu_max,
+            typ=self.konfiguracja.typ_pocisku,
+        )
         self._prognozy: dict[int, PrognozaCelu] = {}
         self._zaangazowane: set[int] = set()
         self._zneutralizowane: set[int] = set()
@@ -249,13 +257,7 @@ class PlanistaObrony:
         czas_strzalu = max(stan.czas, stan.gotowe_od, float(prognoza.tor.t[0]))
         celowanie: Celowanie | None = None
         for _ in range(6):
-            celowanie = wyznacz_celowanie(
-                prognoza.tor,
-                czas_strzalu,
-                self.dzialko.pozycja,
-                self.konfiguracja.predkosc_pocisku,
-                self.konfiguracja.czas_lotu_max,
-            )
+            celowanie = self._wyznacz_celowanie(prognoza, czas_strzalu)
             if celowanie is None:
                 return None
             czas_obrotu = max(
@@ -272,13 +274,7 @@ class PlanistaObrony:
                 break
             czas_strzalu = nowy_czas
         else:
-            celowanie = wyznacz_celowanie(
-                prognoza.tor,
-                czas_strzalu,
-                self.dzialko.pozycja,
-                self.konfiguracja.predkosc_pocisku,
-                self.konfiguracja.czas_lotu_max,
-            )
+            celowanie = self._wyznacz_celowanie(prognoza, czas_strzalu)
 
         if celowanie is None:
             return None
@@ -290,6 +286,31 @@ class PlanistaObrony:
             czas_strzalu=czas_strzalu,
             punkt_przechwycenia=punkt_przechwycenia,
             redukcja_strat=self._redukcja_strat(prognoza),
+        )
+
+    def _wyznacz_celowanie(
+        self, prognoza: PrognozaCelu, czas_strzalu: float
+    ) -> Celowanie | None:
+        """Użyj solvera dostarczonego przez model, jeśli go udostępnia.
+
+        Minimalny model zachowuje dotychczasową balistykę. Model złożony może
+        zaimplementować metodę ``wyznacz_celowanie`` i oprzeć ją na tym samym
+        propagatorze, którego używa później model fizyczny.
+        """
+        solver = getattr(self.model_pocisku, "wyznacz_celowanie", None)
+        if callable(solver):
+            return solver(
+                prognoza.tor,
+                czas_strzalu,
+                self.dzialko.pozycja,
+                self.model_pocisku.czas_lotu_max,
+            )
+        return wyznacz_celowanie(
+            prognoza.tor,
+            czas_strzalu,
+            self.dzialko.pozycja,
+            self.model_pocisku.predkosc_wylotowa,
+            self.model_pocisku.czas_lotu_max,
         )
 
     def _stan_po_strzale(self, stan: _StanPlanowania, kandydat: _Kandydat) -> _StanPlanowania:
@@ -441,12 +462,15 @@ class PlanistaObrony:
     def _utworz_komende(self, kandydat: _Kandydat) -> KomendaStrzalu:
         azymut = math.radians(kandydat.celowanie.azymut)
         kat_lufy = math.radians(kandydat.celowanie.kat_lufy)
-        pozioma = self.konfiguracja.predkosc_pocisku * math.cos(kat_lufy)
-        predkosc = (
-            pozioma * math.sin(azymut),
-            pozioma * math.cos(azymut),
-            self.konfiguracja.predkosc_pocisku * math.sin(kat_lufy),
-        )
+        predkosc = kandydat.celowanie.predkosc_poczatkowa
+        if predkosc is None:
+            predkosc_wylotowa = self.model_pocisku.predkosc_wylotowa
+            pozioma = predkosc_wylotowa * math.cos(kat_lufy)
+            predkosc = (
+                pozioma * math.sin(azymut),
+                pozioma * math.cos(azymut),
+                predkosc_wylotowa * math.sin(kat_lufy),
+            )
         strzal_id = self._kolejny_strzal_id
         self._kolejny_strzal_id += 1
         return KomendaStrzalu(
@@ -458,7 +482,7 @@ class PlanistaObrony:
             predkosc_poczatkowa=predkosc,
             azymut=kandydat.celowanie.azymut,
             kat_lufy=kandydat.celowanie.kat_lufy,
-            typ_pocisku=self.konfiguracja.typ_pocisku,
+            typ_pocisku=self.model_pocisku.typ,
             przewidywany_czas_przechwycenia=kandydat.celowanie.czas_spotkania,
             przewidywany_punkt_przechwycenia=kandydat.punkt_przechwycenia,
         )
