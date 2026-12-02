@@ -18,6 +18,20 @@ predykcji, sterowanie uproszczonym działkiem oraz przygotowanie komendy strzał
 pozycję wylotową, prędkość początkową, kąty oraz przewidywany punkt i czas
 przechwycenia.
 
+## Uruchomienie kompletnego przykładu
+
+Z katalogu głównego projektu wykonaj:
+
+```powershell
+uv run python examples/demo_integracja.py
+```
+
+Skrypt generuje scenariusz wielocelowy, uruchamia radar, klasyfikację,
+predykcję, planistę i lokalny model kolizji. Na końcu wypisuje liczbę strzałów,
+trafień i chybień, a pełną telemetrię zapisuje domyślnie w
+`out/dzialko/przebieg-integracji.jsonl`. Inny powtarzalny przebieg można
+uzyskać przez parametry `--seed` i `--radar-seed`.
+
 ## Jak trafienie jest sprawdzane lokalnie
 
 Demonstracja `uruchom_lokalna_symulacje()` korzysta z uproszczonego modelu
