@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 import json
 import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -45,11 +46,25 @@ class ModelKlasyfikacji(Protocol):
 def _klasyfikuj(
     model: ModelKlasyfikacji, pomiary: list[Measurement]
 ) -> dict[str, float]:
-    prawdopodobienstwa = model.predict_proba([extract_features(pomiary)])[0]
+    klasy = tuple(str(klasa) for klasa in model.classes_)
+    prawdopodobienstwa = np.asarray(
+        model.predict_proba([extract_features(pomiary)])[0], dtype=float
+    )
+    if (
+        not klasy
+        or len(klasy) != len(set(klasy))
+        or any(not klasa.strip() for klasa in klasy)
+        or prawdopodobienstwa.shape != (len(klasy),)
+    ):
+        raise ValueError("Klasyfikator zwrócił niezgodną liczbę klas i prawdopodobieństw.")
+    if not np.all(np.isfinite(prawdopodobienstwa)) or np.any(prawdopodobienstwa < 0):
+        raise ValueError("Klasyfikator zwrócił nieprawidłowe prawdopodobieństwa.")
+    if not math.isclose(float(prawdopodobienstwa.sum()), 1.0, abs_tol=1e-6):
+        raise ValueError("Prawdopodobieństwa klasyfikatora muszą sumować się do 1.")
     return {
         str(klasa): float(prawdopodobienstwo)
         for klasa, prawdopodobienstwo in zip(
-            model.classes_, prawdopodobienstwa, strict=True
+            klasy, prawdopodobienstwa, strict=True
         )
     }
 
@@ -68,7 +83,11 @@ class KonfiguracjaIntegracji:
     prawdopodobienstwo_przechwycenia: float = 1.0
 
     def __post_init__(self) -> None:
-        if self.minimalna_liczba_pomiarow < 3:
+        if (
+            isinstance(self.minimalna_liczba_pomiarow, bool)
+            or not isinstance(self.minimalna_liczba_pomiarow, int)
+            or self.minimalna_liczba_pomiarow < 3
+        ):
             raise ValueError("Klasyfikacja i EKF wymagają co najmniej trzech pomiarów.")
         for wartosc, nazwa in (
             (self.okno_klasyfikacji, "Okno klasyfikacji"),
@@ -80,7 +99,11 @@ class KonfiguracjaIntegracji:
                 raise ValueError(f"{nazwa} musi być skończony i dodatni.")
         if not math.isfinite(self.domyslna_wartosc_strefy) or self.domyslna_wartosc_strefy < 0:
             raise ValueError("Domyślna wartość strefy musi być skończona i nieujemna.")
-        if any(not math.isfinite(v) or v < 0 for v in self.wartosci_stref.values()):
+        wartosci = dict(self.wartosci_stref)
+        object.__setattr__(self, "wartosci_stref", wartosci)
+        if any(not isinstance(nazwa, str) or not nazwa.strip() for nazwa in wartosci):
+            raise ValueError("Nazwy stref w konfiguracji nie mogą być puste.")
+        if any(not math.isfinite(v) or v < 0 for v in wartosci.values()):
             raise ValueError("Wartości stref muszą być skończone i nieujemne.")
         if not 0 <= self.prawdopodobienstwo_przechwycenia <= 1:
             raise ValueError("Prawdopodobieństwo przechwycenia musi należeć do [0, 1].")
@@ -132,16 +155,16 @@ class SterownikObrony:
         planista: PlanistaObrony,
         *,
         radar_config: RadarConfig | None = None,
-        wiatr: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        wiatr: Sequence[float] = (0.0, 0.0, 0.0),
         konfiguracja: KonfiguracjaIntegracji | None = None,
     ) -> None:
         self.model = model
         self.strefy = strefy
         self.planista = planista
         self.radar_config = radar_config or RadarConfig()
-        self.wiatr = (float(wiatr[0]), float(wiatr[1]), float(wiatr[2]))
-        if len(self.wiatr) != 3 or not all(math.isfinite(x) for x in self.wiatr):
+        if len(wiatr) != 3 or not all(math.isfinite(x) for x in wiatr):
             raise ValueError("Wiatr musi zawierać trzy skończone składowe.")
+        self.wiatr = (float(wiatr[0]), float(wiatr[1]), float(wiatr[2]))
         self.konfiguracja = konfiguracja or KonfiguracjaIntegracji()
         self._sledzenia: dict[int, _Sledzenie] = {}
         self._zneutralizowane: set[int] = set()
@@ -160,9 +183,7 @@ class SterownikObrony:
             raise ValueError("Nie można cofnąć zegara sterownika.")
         if czas <= self.czas + 1e-12:
             return ()
-        komendy = self.planista.krok(czas - self.czas)
-        self.planista.aktualizuj_prognozy([])
-        return komendy
+        return self.planista.krok(czas - self.czas)
 
     def zglos_wynik(self, wynik: WynikStrzalu) -> DecyzjaPlanisty:
         """Przekaż fizyczny wynik strzału i zakończ śledzenie po trafieniu."""
@@ -174,9 +195,25 @@ class SterownikObrony:
 
     def przetworz_skan(self, skan: RadarScan) -> AktualizacjaObrony:
         """Przetwórz jeden skan bez korzystania z przyszłych pomiarów."""
+        if not math.isfinite(skan.t):
+            raise ValueError("Czas skanu musi być skończony.")
         komendy = self.krok_do(skan.t)
         zmienione: set[int] = set()
         for detekcja in skan.detections:
+            if (
+                isinstance(detekcja.target_id, bool)
+                or not isinstance(detekcja.target_id, int)
+                or detekcja.target_id < 0
+            ):
+                raise ValueError("Identyfikator detekcji musi być nieujemną liczbą całkowitą.")
+            if detekcja.target_id in zmienione:
+                raise ValueError("Skan zawiera więcej niż jedną detekcję tego samego celu.")
+            if not math.isfinite(detekcja.measurement.t) or detekcja.measurement.t > skan.t + 1e-9:
+                raise ValueError("Pomiar nie może pochodzić z przyszłości względem skanu.")
+            if len(detekcja.measurement.position) != 3 or not np.all(
+                np.isfinite(detekcja.measurement.position)
+            ):
+                raise ValueError("Pozycja pomiaru musi zawierać trzy skończone współrzędne.")
             if detekcja.target_id in self._zneutralizowane:
                 continue
             sledzenie = self._sledzenia.setdefault(detekcja.target_id, _Sledzenie())
@@ -201,7 +238,8 @@ class SterownikObrony:
             if prognoza is not None:
                 prognozy.append(prognoza)
         self.planista.aktualizuj_prognozy(prognozy)
-        return self.migawka(nowe_komendy=komendy)
+        natychmiastowe = self.planista.wykonaj_gotowe()
+        return self.migawka(nowe_komendy=(*komendy, *natychmiastowe))
 
     def migawka(
         self, *, nowe_komendy: tuple[KomendaStrzalu, ...] = ()
@@ -233,19 +271,24 @@ class SterownikObrony:
             return None
         poczatek = koniec - self.konfiguracja.okno_klasyfikacji
         wybrane = [pomiar for pomiar in sledzenie.pomiary if pomiar.t >= poczatek]
-        if len(wybrane) < 3:
-            wybrane = sledzenie.pomiary[-3:]
+        minimum = self.konfiguracja.minimalna_liczba_pomiarow
+        if len(wybrane) < minimum:
+            wybrane = sledzenie.pomiary[-minimum:]
         prawdopodobienstwa = _klasyfikuj(self.model, wybrane)
         klasa = max(prawdopodobienstwa, key=lambda name: prawdopodobienstwa[name])
+        try:
+            model_ruchu = motion_for_kind(klasa)
+        except KeyError as blad:
+            raise ValueError(f"Klasyfikator zwrócił nieznaną klasę: {klasa!r}.") from blad
         konfiguracja_ekf = EkfConfig(
-            motion=motion_for_kind(klasa),
+            motion=model_ruchu,
             position_std=self.radar_config.position_std,
             wind=self.wiatr,
         )
         poczatek_ekf = koniec - self.konfiguracja.okno_ekf
         pomiary_ekf = [pomiar for pomiar in sledzenie.pomiary if pomiar.t >= poczatek_ekf]
-        if len(pomiary_ekf) < 3:
-            pomiary_ekf = sledzenie.pomiary[-3:]
+        if len(pomiary_ekf) < minimum:
+            pomiary_ekf = sledzenie.pomiary[-minimum:]
         estymaty = list(track_ekf(pomiary_ekf, konfiguracja_ekf))
         if not estymaty:
             return None
@@ -341,13 +384,19 @@ class PrzebiegObrony:
     def chybienia(self) -> int:
         return sum(w.status is StatusWynikuStrzalu.CHYBIENIE for w in self.wyniki)
 
+    @property
+    def anulowane(self) -> int:
+        return sum(w.status is StatusWynikuStrzalu.ANULOWANY for w in self.wyniki)
+
 
 def _wynik_lokalnej_fizyki(
     komenda: KomendaStrzalu,
     scenario: Scenario,
     konfiguracja: KonfiguracjaLokalnejFizyki,
 ) -> WynikStrzalu:
-    rekord = next(r for r in scenario.threats if r.target_id == komenda.cel_id)
+    rekord = next((r for r in scenario.threats if r.target_id == komenda.cel_id), None)
+    if rekord is None:
+        raise ValueError(f"Scenariusz nie zawiera celu #{komenda.cel_id}.")
     czas_max = max(0.1, rekord.trajectory.impact_time - komenda.czas)
     predkosc = float(np.linalg.norm(komenda.predkosc_poczatkowa))
     pocisk = lot_pocisku(
@@ -408,13 +457,16 @@ def uruchom_lokalna_symulacje(
     """Uruchom lokalny test radar → predykcja → działko → kolizja."""
     radar_config = radar_config or RadarConfig()
     konfiguracja_fizyki = konfiguracja_fizyki or KonfiguracjaLokalnejFizyki()
+    identyfikatory = [rekord.target_id for rekord in scenario.threats]
+    if len(identyfikatory) != len(set(identyfikatory)):
+        raise ValueError("Scenariusz zawiera powtórzone identyfikatory celów.")
     planista = PlanistaObrony(dzialko or Dzialko(), konfiguracja_planisty)
     sterownik = SterownikObrony(
         model,
         scenario.config.zones,
         planista,
         radar_config=radar_config,
-        wiatr=(float(scenario.wind[0]), float(scenario.wind[1]), float(scenario.wind[2])),
+        wiatr=tuple(float(skladowa) for skladowa in scenario.wind),
         konfiguracja=konfiguracja_integracji,
     )
     oczekujace: list[tuple[float, int, WynikStrzalu]] = []
@@ -428,22 +480,35 @@ def uruchom_lokalna_symulacje(
             wynik = _wynik_lokalnej_fizyki(komenda, scenario, konfiguracja_fizyki)
             heapq.heappush(oczekujace, (wynik.czas, wynik.strzal_id, wynik))
 
-    def dojdz_do(czas: float) -> None:
-        while oczekujace and oczekujace[0][0] <= czas + 1e-9:
-            czas_wyniku = max(sterownik.czas, oczekujace[0][0])
-            zaplanuj(sterownik.krok_do(czas_wyniku))
-            _, _, wynik = heapq.heappop(oczekujace)
-            sterownik.zglos_wynik(wynik)
-            wyniki.append(wynik)
-        zaplanuj(sterownik.krok_do(czas))
+    def dojdz_do(czas: float) -> tuple[KomendaStrzalu, ...]:
+        wygenerowane: list[KomendaStrzalu] = []
+        while True:
+            if oczekujace and oczekujace[0][0] <= czas + 1e-9:
+                czas_wyniku = max(sterownik.czas, oczekujace[0][0])
+                nowe = sterownik.krok_do(czas_wyniku)
+                zaplanuj(nowe)
+                wygenerowane.extend(nowe)
+                if oczekujace and oczekujace[0][0] <= sterownik.czas + 1e-9:
+                    _, _, wynik = heapq.heappop(oczekujace)
+                    sterownik.zglos_wynik(wynik)
+                    wyniki.append(wynik)
+                    continue
+            if sterownik.czas < czas - 1e-12:
+                nowe = sterownik.krok_do(czas)
+                zaplanuj(nowe)
+                wygenerowane.extend(nowe)
+                continue
+            break
+        return tuple(wygenerowane)
 
     for skan in scan_scenario(scenario, rng, radar_config):
-        dojdz_do(skan.t)
+        nowe_komendy = list(dojdz_do(skan.t))
         aktualizacja = sterownik.przetworz_skan(skan)
         zaplanuj(aktualizacja.nowe_komendy)
+        nowe_komendy.extend(aktualizacja.nowe_komendy)
         # Obsłuż wynik o czasie równym bieżącemu taktowi.
-        dojdz_do(skan.t)
-        aktualizacje.append(sterownik.migawka(nowe_komendy=aktualizacja.nowe_komendy))
+        nowe_komendy.extend(dojdz_do(skan.t))
+        aktualizacje.append(sterownik.migawka(nowe_komendy=tuple(nowe_komendy)))
 
     if scenario.threats:
         koniec = max(r.trajectory.impact_time for r in scenario.threats)
@@ -481,10 +546,16 @@ def zapisz_przebieg_jsonl(przebieg: PrzebiegObrony, sciezka: Path) -> None:
         "typ": "podsumowanie",
         "trafienia": przebieg.trafienia,
         "chybienia": przebieg.chybienia,
+        "anulowane": przebieg.anulowane,
         "zneutralizowane": list(przebieg.zneutralizowane),
         "niezneutralizowane_zagrozenia": list(przebieg.niezneutralizowane_zagrozenia),
     }
-    czas_koncowy = max((a.czas for a in przebieg.aktualizacje), default=0.0)
+    czasy = (
+        [a.czas for a in przebieg.aktualizacje]
+        + [k.czas for k in przebieg.komendy]
+        + [w.czas for w in przebieg.wyniki]
+    )
+    czas_koncowy = max(czasy, default=0.0)
     zdarzenia.append((czas_koncowy, 3, podsumowanie))
     with sciezka.open("w", encoding="utf-8") as plik:
         for _, _, zdarzenie in sorted(zdarzenia, key=lambda x: (x[0], x[1])):

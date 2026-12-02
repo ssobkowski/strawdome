@@ -56,17 +56,32 @@ def wyznacz_celowanie(
     przesuniecia = punkty - pozycja
     przesuniecia[:, 2] += G * probki**2 / 2
     bledy = np.linalg.norm(przesuniecia / probki[:, None], axis=1) - predkosc_pocisku
-    przejscia = np.flatnonzero((bledy[:-1] >= 0) & (bledy[1:] <= 0))
+    przejscia = np.flatnonzero(
+        (bledy[:-1] == 0)
+        | (bledy[1:] == 0)
+        | ((bledy[:-1] < 0) & (bledy[1:] > 0))
+        | ((bledy[:-1] > 0) & (bledy[1:] < 0))
+    )
 
     for indeks in przejscia:
         lewy, prawy = float(probki[indeks]), float(probki[indeks + 1])
-        for _ in range(30):
-            srodek = (lewy + prawy) / 2
-            if np.linalg.norm(predkosc_potrzebna(srodek)) > predkosc_pocisku:
-                lewy = srodek
-            else:
-                prawy = srodek
-        czas_lotu = (lewy + prawy) / 2
+        blad_lewy = float(bledy[indeks])
+        blad_prawy = float(bledy[indeks + 1])
+        if blad_lewy == 0:
+            czas_lotu = lewy
+        elif blad_prawy == 0:
+            czas_lotu = prawy
+        else:
+            for _ in range(30):
+                srodek = (lewy + prawy) / 2
+                blad_srodka = (
+                    float(np.linalg.norm(predkosc_potrzebna(srodek))) - predkosc_pocisku
+                )
+                if (blad_lewy < 0) == (blad_srodka < 0):
+                    lewy, blad_lewy = srodek, blad_srodka
+                else:
+                    prawy, blad_prawy = srodek, blad_srodka
+            czas_lotu = (lewy + prawy) / 2
         vx, vy, vz = predkosc_potrzebna(czas_lotu)
         azymut = math.degrees(math.atan2(vx, vy))
         kat_lufy = math.degrees(math.atan2(vz, math.hypot(vx, vy)))

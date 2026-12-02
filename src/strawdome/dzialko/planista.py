@@ -38,15 +38,20 @@ class KonfiguracjaPlanisty:
         ):
             if not math.isfinite(wartosc) or wartosc <= 0:
                 raise ValueError(f"{nazwa} musi być skończony i dodatni.")
-        if not self.typ_pocisku:
+        if not isinstance(self.typ_pocisku, str) or not self.typ_pocisku.strip():
             raise ValueError("Typ pocisku nie może być pusty.")
-        if (
-            self.szerokosc_wiazki <= 0
-            or self.maksymalna_liczba_celow <= 0
-            or self.maksymalna_liczba_strzalow_na_cel <= 0
+        for wartosc, nazwa in (
+            (self.szerokosc_wiazki, "Szerokość wiązki"),
+            (self.maksymalna_liczba_celow, "Maksymalna liczba celów"),
+            (self.maksymalna_liczba_strzalow_na_cel, "Maksymalna liczba strzałów na cel"),
         ):
-            raise ValueError("Limity wyszukiwania muszą być dodatnie.")
-        if any(not math.isfinite(waga) or waga < 0 for waga in self.wagi_klas.values()):
+            if isinstance(wartosc, bool) or not isinstance(wartosc, int) or wartosc <= 0:
+                raise ValueError(f"{nazwa} musi być dodatnią liczbą całkowitą.")
+        wagi = dict(self.wagi_klas)
+        object.__setattr__(self, "wagi_klas", wagi)
+        if any(not isinstance(klasa, str) or not klasa.strip() for klasa in wagi):
+            raise ValueError("Nazwy klas w konfiguracji nie mogą być puste.")
+        if any(not math.isfinite(waga) or waga < 0 for waga in wagi.values()):
             raise ValueError("Wagi klas muszą być skończone i nieujemne.")
 
 
@@ -94,7 +99,7 @@ class PlanistaObrony:
         self._prognozy: dict[int, PrognozaCelu] = {}
         self._zaangazowane: set[int] = set()
         self._zneutralizowane: set[int] = set()
-        self._strzaly: dict[int, int] = {}
+        self._strzaly: dict[int, KomendaStrzalu] = {}
         self._wyniki: dict[int, WynikStrzalu] = {}
         self._kolejny_strzal_id = 0
         self._plan: tuple[_Kandydat, ...] = ()
@@ -137,26 +142,38 @@ class PlanistaObrony:
     def usun_prognoze(self, cel_id: int) -> None:
         """Usuń cel, którego predyktor nie śledzi już w scenariuszu."""
         self._prognozy.pop(cel_id, None)
-        self._zaangazowane.discard(cel_id)
         self._przeplanuj()
 
     def zglos_wynik(self, wynik: WynikStrzalu) -> DecyzjaPlanisty:
         """Przyjmij wynik z modelu fizycznego i w razie chybienia ponów planowanie."""
-        oczekiwany_cel = self._strzaly.get(wynik.strzal_id)
-        if oczekiwany_cel is None:
+        komenda = self._strzaly.get(wynik.strzal_id)
+        if komenda is None:
             raise ValueError(f"Nieznany strzał #{wynik.strzal_id}.")
-        if oczekiwany_cel != wynik.cel_id:
+        if komenda.cel_id != wynik.cel_id:
             raise ValueError("Wynik strzału wskazuje inny cel niż komenda.")
         if wynik.strzal_id in self._wyniki:
             raise ValueError(f"Wynik strzału #{wynik.strzal_id} został już zgłoszony.")
+        if wynik.czas < komenda.czas - 1e-9:
+            raise ValueError("Wynik strzału nie może poprzedzać komendy.")
+        if wynik.czas > self.dzialko.czas + 1e-9:
+            raise ValueError("Przed zgłoszeniem wyniku trzeba przesunąć zegar planisty.")
 
         self._wyniki[wynik.strzal_id] = wynik
         self._zaangazowane.discard(wynik.cel_id)
         if wynik.status is StatusWynikuStrzalu.TRAFIENIE:
             self._zneutralizowane.add(wynik.cel_id)
-            self._prognozy.pop(wynik.cel_id, None)
         self._przeplanuj()
         return self._decyzja
+
+    def wykonaj_gotowe(self) -> tuple[KomendaStrzalu, ...]:
+        """Oddaj strzały możliwe dokładnie w bieżącej chwili bez przesuwania zegara."""
+        komendy: list[KomendaStrzalu] = []
+        while self._plan and self._plan[0].czas_strzalu <= self.dzialko.czas + 1e-9:
+            komenda = self._oddaj_strzal(self._plan[0])
+            if komenda is None:
+                break
+            komendy.append(komenda)
+        return tuple(komendy)
 
     def krok(self, dt: float) -> tuple[KomendaStrzalu, ...]:
         """Przesuń sterownik w czasie i zwróć komendy powstałe w tym kroku."""
@@ -181,8 +198,8 @@ class PlanistaObrony:
                 self.dzialko.krok(do_strzalu)
                 pozostalo -= do_strzalu
 
-            strzal = self.dzialko.strzel_do(kandydat.prognoza.cel_id)
-            if strzal is None:
+            komenda = self._oddaj_strzal(kandydat)
+            if komenda is None:
                 # Chroni przed pętlą w przypadku rozbieżności zaokrągleń czasu.
                 krok_awaryjny = min(pozostalo, 1e-9)
                 if krok_awaryjny <= 0:
@@ -191,13 +208,9 @@ class PlanistaObrony:
                 pozostalo -= krok_awaryjny
                 continue
 
-            komenda = self._utworz_komende(kandydat)
             komendy.append(komenda)
-            self._strzaly[komenda.strzal_id] = komenda.cel_id
-            self._zaangazowane.add(komenda.cel_id)
-            self.dzialko.anuluj_cel()
-            self._przeplanuj()
 
+        self._przeplanuj()
         return tuple(komendy)
 
     def _redukcja_strat(self, prognoza: PrognozaCelu) -> float:
@@ -218,7 +231,7 @@ class PlanistaObrony:
         )
 
     def _liczba_strzalow_do(self, cel_id: int) -> int:
-        return sum(strzelany_cel == cel_id for strzelany_cel in self._strzaly.values())
+        return sum(komenda.cel_id == cel_id for komenda in self._strzaly.values())
 
     def _stan_poczatkowy(self) -> _StanPlanowania:
         amunicja = self.dzialko.amunicja
@@ -413,6 +426,17 @@ class PlanistaObrony:
             kolejnosc_celow=tuple(k.prognoza.cel_id for k in self._plan),
             oceny=tuple(oceny),
         )
+
+    def _oddaj_strzal(self, kandydat: _Kandydat) -> KomendaStrzalu | None:
+        strzal = self.dzialko.strzel_do(kandydat.prognoza.cel_id)
+        if strzal is None:
+            return None
+        komenda = self._utworz_komende(kandydat)
+        self._strzaly[komenda.strzal_id] = komenda
+        self._zaangazowane.add(komenda.cel_id)
+        self.dzialko.anuluj_cel()
+        self._przeplanuj()
+        return komenda
 
     def _utworz_komende(self, kandydat: _Kandydat) -> KomendaStrzalu:
         azymut = math.radians(kandydat.celowanie.azymut)

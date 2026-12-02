@@ -20,7 +20,7 @@ def ruchomy_cel_w_punkcie(punkt: np.ndarray, t: float) -> Trajectory:
 
 def test_pocisk_spotyka_ruchomy_cel() -> None:
     strzal = Strzal(3.0, 7, (0.0, 0.0, 0.0), 90.0, 45.0)
-    pocisk = lot_pocisku(strzal, ParametryPocisku(dt=0.1))
+    pocisk = lot_pocisku(strzal, ParametryPocisku(predkosc=100.0, dt=0.1))
     po_sekundzie = pocisk.sample(np.array([4.0]))[0, :3]
     assert po_sekundzie[0] == pytest.approx(100 / np.sqrt(2), abs=0.01)
     assert po_sekundzie[1] == pytest.approx(0.0, abs=0.01)
@@ -37,7 +37,7 @@ def test_pocisk_spotyka_ruchomy_cel() -> None:
 
 def test_odlegly_cel_nie_jest_trafiony() -> None:
     strzal = Strzal(0.0, 2, (0.0, 0.0, 0.0), 90.0, 45.0)
-    pocisk = lot_pocisku(strzal)
+    pocisk = lot_pocisku(strzal, ParametryPocisku(predkosc=100.0))
     cel = ruchomy_cel_w_punkcie(np.array([1000.0, 1000.0, 1000.0]), 2.0)
     wynik = sprawdz_trafienie(pocisk, cel, promien_celu=0.5, promien_pocisku=0.015)
     assert not wynik.trafiony
@@ -70,7 +70,7 @@ def test_trafienie_miedzy_zapisanymi_probkami() -> None:
 
 def test_brak_wspolnego_czasu() -> None:
     strzal = Strzal(10.0, 1, (0.0, 0.0, 0.0), 90.0, 45.0)
-    pocisk = lot_pocisku(strzal)
+    pocisk = lot_pocisku(strzal, ParametryPocisku(predkosc=100.0))
     cel = ruchomy_cel_w_punkcie(np.array([0.0, 0.0, 100.0]), 1.0)
     wynik = sprawdz_trafienie(pocisk, cel, promien_celu=0.5, promien_pocisku=0.015)
     assert not wynik.trafiony

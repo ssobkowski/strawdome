@@ -54,6 +54,19 @@ class Strzal:
     azymut: float
     kat_lufy: float
 
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.czas):
+            raise ValueError("Czas strzału musi być skończony.")
+        if isinstance(self.cel_id, bool) or not isinstance(self.cel_id, int):
+            raise TypeError("Identyfikator celu musi być liczbą całkowitą.")
+        if self.cel_id < 0:
+            raise ValueError("Identyfikator celu nie może być ujemny.")
+        object.__setattr__(self, "pozycja", _pozycja_3d(self.pozycja, "Pozycja strzału"))
+        if not math.isfinite(self.azymut) or not -180.0 <= self.azymut <= 180.0:
+            raise ValueError("Azymut strzału musi należeć do [-180, 180] stopni.")
+        if not math.isfinite(self.kat_lufy) or not 0.0 <= self.kat_lufy <= 90.0:
+            raise ValueError("Kąt lufy musi należeć do [0, 90] stopni.")
+
 
 def _pozycja_3d(wartosci: Sequence[float], nazwa: str) -> Pozycja3D:
     if len(wartosci) != 3 or not all(math.isfinite(x) for x in wartosci):
@@ -240,6 +253,8 @@ class Dzialko:
             raise TypeError("Identyfikator celu musi być liczbą całkowitą.")
         if cel_id < 0:
             raise ValueError("Identyfikator celu nie może być ujemny.")
+        if self.cel_id is not None and self.cel_id != cel_id:
+            raise ValueError("Nie można przypisać strzału do innego celu niż aktualnie ustawiony.")
         if not self.strzel():
             return None
         self.cel_id = cel_id

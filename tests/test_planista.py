@@ -1,6 +1,7 @@
 import math
 
 import numpy as np
+import pytest
 
 from strawdome.dzialko import (
     Dzialko,
@@ -10,6 +11,7 @@ from strawdome.dzialko import (
     StatusDzialka,
     StatusWynikuStrzalu,
     WynikStrzalu,
+    wyznacz_celowanie,
 )
 from strawdome.physics import Trajectory
 
@@ -60,7 +62,7 @@ def test_planista_wybiera_najwazniejszy_cel_i_generuje_komende() -> None:
     assert komenda.przewidywany_czas_przechwycenia > komenda.czas
 
 
-def test_chybienie_przywraca_cel_a_trafienie_go_usuwa() -> None:
+def test_chybienie_przywraca_cel_a_trafienie_oznacza_go_jako_zneutralizowany() -> None:
     planista = PlanistaObrony(
         Dzialko(),
         KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
@@ -91,6 +93,7 @@ def test_chybienie_przywraca_cel_a_trafienie_go_usuwa() -> None:
     )
     assert decyzja.wybrany_cel_id is None
     assert decyzja.kolejnosc_celow == ()
+    assert decyzja.oceny[0].powod_odrzucenia == "cel zneutralizowany"
 
 
 def test_planista_odrzuca_obiekt_spoza_strefy() -> None:
@@ -180,3 +183,75 @@ def test_planista_respektuje_limit_strzalow_do_jednego_celu() -> None:
 
     assert decyzja.wybrany_cel_id is None
     assert "limit strzałów" in (decyzja.oceny[0].powod_odrzucenia or "")
+
+
+def test_utrata_prognozy_nie_usuwa_aktywnego_zaangazowania() -> None:
+    planista = PlanistaObrony(
+        Dzialko(),
+        KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
+    )
+    cel = nieruchomy_cel(3, (100.0, 0.0, 100.0), 5.0)
+    planista.aktualizuj_prognozy([cel])
+    (komenda,) = planista.krok(4.0)
+
+    planista.usun_prognoze(3)
+    decyzja = planista.aktualizuj_prognozy([cel])
+
+    assert komenda.strzal_id in planista.aktywne_strzaly
+    assert decyzja.wybrany_cel_id is None
+    assert decyzja.oceny[0].powod_odrzucenia == "oczekiwanie na wynik aktywnego strzału"
+    assert planista.krok(1.0) == ()
+
+
+def test_planista_odrzuca_wynik_z_nieprawidlowym_czasem() -> None:
+    planista = PlanistaObrony(
+        Dzialko(),
+        KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
+    )
+    planista.aktualizuj_prognozy([nieruchomy_cel(3, (100.0, 0.0, 100.0), 5.0)])
+    (komenda,) = planista.krok(4.0)
+
+    with pytest.raises(ValueError, match="poprzedzać komendy"):
+        planista.zglos_wynik(
+            WynikStrzalu(
+                strzal_id=komenda.strzal_id,
+                cel_id=3,
+                czas=komenda.czas - 0.1,
+                status=StatusWynikuStrzalu.CHYBIENIE,
+            )
+        )
+    with pytest.raises(ValueError, match="przesunąć zegar"):
+        planista.zglos_wynik(
+            WynikStrzalu(
+                strzal_id=komenda.strzal_id,
+                cel_id=3,
+                czas=planista.dzialko.czas + 1.0,
+                status=StatusWynikuStrzalu.CHYBIENIE,
+            )
+        )
+
+
+def test_decyzja_planisty_ma_aktualny_czas_bez_dostepnego_planu() -> None:
+    planista = PlanistaObrony(Dzialko())
+
+    assert planista.krok(1.5) == ()
+    assert planista.decyzja.czas == pytest.approx(1.5)
+
+
+def test_planista_wykonuje_natychmiast_strzal_gdy_lufa_jest_juz_ustawiona() -> None:
+    dzialko = Dzialko()
+    cel = nieruchomy_cel(7, (0.0, 100.0, 100.0), 5.0)
+    celowanie = wyznacz_celowanie(cel.tor, 0.0, dzialko.pozycja, 100.0, 10.0)
+    assert celowanie is not None
+    dzialko.ustaw_katy(celowanie.azymut, celowanie.kat_lufy)
+    dzialko.krok(dzialko.czas_obrotu_do(celowanie.azymut, celowanie.kat_lufy))
+    planista = PlanistaObrony(
+        dzialko,
+        KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
+    )
+    planista.aktualizuj_prognozy([cel])
+
+    (komenda,) = planista.wykonaj_gotowe()
+
+    assert komenda.czas == pytest.approx(dzialko.czas)
+    assert komenda.cel_id == 7

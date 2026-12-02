@@ -11,8 +11,8 @@ predykcji, sterowanie uproszczonym działkiem oraz przygotowanie komendy strzał
 - oblicza kierunek, kąt lufy i przewidywany punkt przechwycenia,
 - symuluje obrót, odstęp między strzałami i przeładowanie,
 - wystawia `StanDzialka`, `DecyzjaPlanisty` i `KomendaStrzalu`,
-- przyjmuje `WynikStrzalu` i po trafieniu usuwa cel, a po chybieniu może
-  zaplanować ponowienie.
+- przyjmuje `WynikStrzalu` i po trafieniu oznacza cel jako zneutralizowany oraz
+  usuwa go z aktywnego planu, a po chybieniu może zaplanować ponowienie.
 
 `KomendaStrzalu` zawiera identyfikatory działka, celu i strzału, czas,
 pozycję wylotową, prędkość początkową, kąty oraz przewidywany punkt i czas
@@ -25,6 +25,10 @@ pocisku i porównuje jego trajektorię z prawdziwą trajektorią celu dostępną
 w wygenerowanym scenariuszu. Na tej podstawie tworzy `WynikStrzalu`, który
 wraca do planisty. Mechanizm ten służy do testów i pozwala uruchomić cały
 przepływ bez zewnętrznego modelu fizycznego.
+
+Prędkość w `ParametryPocisku` jest obowiązkowa. W lokalnym teście musi być
+podana jawnie i odpowiadać `KonfiguracjaPlanisty.predkosc_pocisku`; dzięki temu
+planista i zastępcza fizyka nie użyją przypadkiem różnych wartości domyślnych.
 
 Nie należy rozstrzygać rzeczywistego trafienia przez porównanie pocisku tylko
 z trajektorią przewidywaną. Taki wynik oznaczałby jedynie przewidywane, a nie
@@ -49,6 +53,11 @@ Do połączenia trzeba również uzgodnić:
 - promień lub regułę neutralizacji,
 - sposób usunięcia zneutralizowanego celu z modelu fizycznego,
 - przekazanie `WynikStrzalu` do `PlanistaObrony.zglos_wynik()`.
+
+Wynik musi wskazywać ten sam `strzal_id` i `cel_id` co komenda oraz nie może
+poprzedzać strzału. Przed przekazaniem wyniku z przyszłej chwili należy
+przesunąć wspólny zegar przez `SterownikObrony.krok_do(wynik.czas)`; zwrócone
+przez ten krok komendy także trzeba przekazać modelowi fizycznemu.
 
 Planista nie wymaga przebudowy niezależnie od wybranego wariantu. Zmienia się
 jedynie backend odpowiedzialny za fizykę i utworzenie `WynikStrzalu`.

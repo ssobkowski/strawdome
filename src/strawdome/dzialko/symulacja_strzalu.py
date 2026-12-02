@@ -16,7 +16,7 @@ from .dzialko import Strzal
 class ParametryPocisku:
     """Parametry fizyczne i numeryczne symulacji pocisku."""
 
-    predkosc: float = 100.0
+    predkosc: float
     masa: float = 1.0
     srednica: float = 0.03
     cd: float = 0.0
@@ -52,9 +52,8 @@ def _kierunek(azymut: float, kat_lufy: float) -> np.ndarray:
     )
 
 
-def lot_pocisku(strzal: Strzal, parametry: ParametryPocisku | None = None) -> Trajectory:
-    """Zasymuluj lot pocisku od chwili i miejsca zapisanego w strzale."""
-    parametry = parametry or ParametryPocisku()
+def lot_pocisku(strzal: Strzal, parametry: ParametryPocisku) -> Trajectory:
+    """Zasymuluj lot pocisku z jawnie podanymi parametrami fizycznymi."""
     azymut = math.radians(strzal.azymut)
     kat_lufy = math.radians(strzal.kat_lufy)
     predkosc = parametry.predkosc * _kierunek(azymut, kat_lufy)

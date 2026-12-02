@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from typing import cast
 
 import numpy as np
+import pytest
 
 from strawdome.dzialko import (
     Dzialko,
@@ -94,6 +95,7 @@ def test_lokalna_symulacja_spina_caly_lancuch_i_zapisuje_telemetrie(
 
     assert przebieg.komendy
     assert przebieg.wyniki
+    assert len(przebieg.wyniki) == len(przebieg.komendy)
     assert przebieg.trafienia >= 1
     assert przebieg.zneutralizowane == (0,)
     assert przebieg.niezneutralizowane_zagrozenia == ()
@@ -103,3 +105,78 @@ def test_lokalna_symulacja_spina_caly_lancuch_i_zapisuje_telemetrie(
     zdarzenia = [json.loads(wiersz) for wiersz in sciezka.read_text(encoding="utf-8").splitlines()]
     typy = {zdarzenie["typ"] for zdarzenie in zdarzenia}
     assert {"stan_systemu", "komenda_strzalu", "wynik_strzalu", "podsumowanie"} <= typy
+    assert zdarzenia[-1]["typ"] == "podsumowanie"
+    assert zdarzenia[-1]["anulowane"] == 0
+
+
+def test_lokalna_symulacja_domyka_wyniki_ponowien_po_chybieniu() -> None:
+    przebieg = uruchom_lokalna_symulacje(
+        _prosty_scenariusz(),
+        StalyKlasyfikator(),
+        np.random.default_rng(4),
+        radar_config=RadarConfig(scan_period=0.5, position_std=0.1),
+        konfiguracja_planisty=KonfiguracjaPlanisty(
+            predkosc_pocisku=500.0,
+            czas_lotu_max=20.0,
+            maksymalna_liczba_strzalow_na_cel=2,
+        ),
+        konfiguracja_integracji=KonfiguracjaIntegracji(
+            wartosci_stref={"city": 10.0}
+        ),
+        konfiguracja_fizyki=KonfiguracjaLokalnejFizyki(
+            promien_neutralizacji=0.001,
+            cd_pocisku=10.0,
+        ),
+    )
+
+    assert len(przebieg.komendy) == 2
+    assert len(przebieg.wyniki) == 2
+    assert przebieg.chybienia == 2
+
+
+def test_sterownik_odrzuca_nieprawidlowy_wektor_wiatru() -> None:
+    planista = PlanistaObrony(Dzialko())
+
+    with pytest.raises(ValueError, match="trzy skończone"):
+        SterownikObrony(
+            StalyKlasyfikator(),
+            (),
+            planista,
+            wiatr=(1.0, 2.0),
+        )
+
+
+def test_sterownik_odrzuca_dwie_detekcje_tego_samego_celu_w_skanie() -> None:
+    sterownik = SterownikObrony(StalyKlasyfikator(), (), PlanistaObrony(Dzialko()))
+    pomiar = Measurement(0.0, np.zeros(3))
+    skan = RadarScan(
+        0.0,
+        (RadarDetection(1, pomiar), RadarDetection(1, pomiar)),
+    )
+
+    with pytest.raises(ValueError, match="więcej niż jedną detekcję"):
+        sterownik.przetworz_skan(skan)
+
+
+def test_sterownik_respektuje_skonfigurowane_minimum_pomiarow() -> None:
+    strefa = ProtectedZone("city", (0.0, 0.0), 3_000.0)
+    sterownik = SterownikObrony(
+        StalyKlasyfikator(),
+        (strefa,),
+        PlanistaObrony(Dzialko()),
+        radar_config=RadarConfig(scan_period=0.5, position_std=0.1),
+        konfiguracja=KonfiguracjaIntegracji(minimalna_liczba_pomiarow=5),
+    )
+
+    aktualizacja = None
+    for indeks in range(5):
+        t = indeks * 0.5
+        pozycja = np.array([-1000.0 + 100.0 * t, 0.0, 500.0 - 4.903325 * t**2])
+        aktualizacja = sterownik.przetworz_skan(
+            RadarScan(t, (RadarDetection(7, Measurement(t, pozycja)),))
+        )
+        if indeks < 4:
+            assert aktualizacja.sledzenia[0].klasa is None
+
+    assert aktualizacja is not None
+    assert aktualizacja.sledzenia[0].klasa == "mortar"

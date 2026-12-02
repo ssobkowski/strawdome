@@ -83,3 +83,11 @@ def test_azymut_przechodzi_najkrotsza_droga_przez_granice() -> None:
     assert abs(dzialko.azymut.kat) == pytest.approx(180.0)
     dzialko.krok(1.0)
     assert dzialko.azymut.kat == pytest.approx(-170.0)
+
+
+def test_strzal_nie_moze_zostac_przypisany_do_innego_celu_niz_ustawiony() -> None:
+    dzialko = Dzialko()
+    dzialko.ustaw_cel(7, 0.0, 0.0)
+
+    with pytest.raises(ValueError, match="innego celu"):
+        dzialko.strzel_do(8)
