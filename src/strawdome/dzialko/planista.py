@@ -15,8 +15,6 @@ from .kontrakty import (
     KomendaStrzalu,
     OcenaCelu,
     PrognozaCelu,
-    StatusWynikuStrzalu,
-    WynikStrzalu,
 )
 
 
@@ -105,10 +103,9 @@ class PlanistaObrony:
             typ=self.konfiguracja.typ_pocisku,
         )
         self._prognozy: dict[int, PrognozaCelu] = {}
-        self._zaangazowane: set[int] = set()
+        self._ostrzelone: set[int] = set()
         self._zneutralizowane: set[int] = set()
         self._strzaly: dict[int, KomendaStrzalu] = {}
-        self._wyniki: dict[int, WynikStrzalu] = {}
         self._kolejny_strzal_id = 0
         self._plan: tuple[_Kandydat, ...] = ()
         self._decyzja = DecyzjaPlanisty(
@@ -123,11 +120,6 @@ class PlanistaObrony:
     def decyzja(self) -> DecyzjaPlanisty:
         """Ostatnia decyzja przeznaczona również dla wizualizacji."""
         return self._decyzja
-
-    @property
-    def aktywne_strzaly(self) -> tuple[int, ...]:
-        """Identyfikatory strzałów oczekujących na wynik modelu fizycznego."""
-        return tuple(sorted(set(self._strzaly) - set(self._wyniki)))
 
     def stan_dzialka(self) -> StanDzialka:
         """Zwróć bieżący stan działka do animacji."""
@@ -151,27 +143,6 @@ class PlanistaObrony:
         """Usuń cel, którego predyktor nie śledzi już w scenariuszu."""
         self._prognozy.pop(cel_id, None)
         self._przeplanuj()
-
-    def zglos_wynik(self, wynik: WynikStrzalu) -> DecyzjaPlanisty:
-        """Przyjmij wynik z modelu fizycznego i w razie chybienia ponów planowanie."""
-        komenda = self._strzaly.get(wynik.strzal_id)
-        if komenda is None:
-            raise ValueError(f"Nieznany strzał #{wynik.strzal_id}.")
-        if komenda.cel_id != wynik.cel_id:
-            raise ValueError("Wynik strzału wskazuje inny cel niż komenda.")
-        if wynik.strzal_id in self._wyniki:
-            raise ValueError(f"Wynik strzału #{wynik.strzal_id} został już zgłoszony.")
-        if wynik.czas < komenda.czas - 1e-9:
-            raise ValueError("Wynik strzału nie może poprzedzać komendy.")
-        if wynik.czas > self.dzialko.czas + 1e-9:
-            raise ValueError("Przed zgłoszeniem wyniku trzeba przesunąć zegar planisty.")
-
-        self._wyniki[wynik.strzal_id] = wynik
-        self._zaangazowane.discard(wynik.cel_id)
-        if wynik.status is StatusWynikuStrzalu.TRAFIENIE:
-            self._zneutralizowane.add(wynik.cel_id)
-        self._przeplanuj()
-        return self._decyzja
 
     def wykonaj_gotowe(self) -> tuple[KomendaStrzalu, ...]:
         """Oddaj strzały możliwe dokładnie w bieżącej chwili bez przesuwania zegara."""
@@ -237,9 +208,6 @@ class PlanistaObrony:
             * prognoza.prawdopodobienstwo_zagrozenia
             * prognoza.prawdopodobienstwo_przechwycenia
         )
-
-    def _liczba_strzalow_do(self, cel_id: int) -> int:
-        return sum(komenda.cel_id == cel_id for komenda in self._strzaly.values())
 
     def _stan_poczatkowy(self) -> _StanPlanowania:
         amunicja = self.dzialko.amunicja
@@ -382,12 +350,7 @@ class PlanistaObrony:
         teraz = self.dzialko.czas
         aktywne: dict[int, PrognozaCelu] = {}
         for cel_id, prognoza in self._prognozy.items():
-            if cel_id in self._zneutralizowane or cel_id in self._zaangazowane:
-                continue
-            if (
-                self._liczba_strzalow_do(cel_id)
-                >= self.konfiguracja.maksymalna_liczba_strzalow_na_cel
-            ):
+            if cel_id in self._zneutralizowane or cel_id in self._ostrzelone:
                 continue
             if prognoza.strefa is None or self._redukcja_strat(prognoza) <= 0:
                 continue
@@ -413,13 +376,8 @@ class PlanistaObrony:
             powod: str | None = None
             if cel_id in self._zneutralizowane:
                 powod = "cel zneutralizowany"
-            elif cel_id in self._zaangazowane:
-                powod = "oczekiwanie na wynik aktywnego strzału"
-            elif (
-                self._liczba_strzalow_do(cel_id)
-                >= self.konfiguracja.maksymalna_liczba_strzalow_na_cel
-            ):
-                powod = "osiągnięto limit strzałów do celu"
+            elif cel_id in self._ostrzelone:
+                powod = "cel już ostrzelony"
             elif prognoza.strefa is None:
                 powod = "prognozowane uderzenie poza chronioną strefą"
             elif float(prognoza.tor.t[-1]) <= teraz:
@@ -454,7 +412,7 @@ class PlanistaObrony:
             return None
         komenda = self._utworz_komende(kandydat)
         self._strzaly[komenda.strzal_id] = komenda
-        self._zaangazowane.add(komenda.cel_id)
+        self._ostrzelone.add(komenda.cel_id)
         self.dzialko.anuluj_cel()
         self._przeplanuj()
         return komenda

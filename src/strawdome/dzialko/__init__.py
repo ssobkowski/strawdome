@@ -18,7 +18,6 @@ from .sterownik import (
     AktualizacjaPrognoz,
     SterownikDzialka,
     UsunieciePrognozy,
-    ZdarzenieWyniku,
 )
 from .symulacja_strzalu import (
     ParametryPocisku,
@@ -52,7 +51,6 @@ __all__ = [
     "UsunieciePrognozy",
     "WynikStrzalu",
     "WynikTrafienia",
-    "ZdarzenieWyniku",
     "lot_pocisku",
     "sprawdz_trafienie",
     "wyznacz_celowanie",

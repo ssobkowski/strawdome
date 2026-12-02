@@ -9,8 +9,6 @@ from strawdome.dzialko import (
     PlanistaObrony,
     PrognozaCelu,
     StatusDzialka,
-    StatusWynikuStrzalu,
-    WynikStrzalu,
     wyznacz_celowanie,
 )
 from strawdome.physics import Trajectory
@@ -60,40 +58,6 @@ def test_planista_wybiera_najwazniejszy_cel_i_generuje_komende() -> None:
     assert komenda.cel_id == 7
     assert math.isclose(np.linalg.norm(komenda.predkosc_poczatkowa), 100.0)
     assert komenda.przewidywany_czas_przechwycenia > komenda.czas
-
-
-def test_chybienie_przywraca_cel_a_trafienie_oznacza_go_jako_zneutralizowany() -> None:
-    planista = PlanistaObrony(
-        Dzialko(),
-        KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
-    )
-    cel = nieruchomy_cel(3, (100.0, 0.0, 100.0), 5.0)
-    planista.aktualizuj_prognozy([cel])
-    (pierwsza,) = planista.krok(4.0)
-    assert planista.decyzja.wybrany_cel_id is None
-
-    decyzja = planista.zglos_wynik(
-        WynikStrzalu(
-            strzal_id=pierwsza.strzal_id,
-            cel_id=3,
-            czas=4.0,
-            status=StatusWynikuStrzalu.CHYBIENIE,
-        )
-    )
-    assert decyzja.wybrany_cel_id == 3
-
-    (druga,) = planista.krok(3.0)
-    decyzja = planista.zglos_wynik(
-        WynikStrzalu(
-            strzal_id=druga.strzal_id,
-            cel_id=3,
-            czas=7.0,
-            status=StatusWynikuStrzalu.TRAFIENIE,
-        )
-    )
-    assert decyzja.wybrany_cel_id is None
-    assert decyzja.kolejnosc_celow == ()
-    assert decyzja.oceny[0].powod_odrzucenia == "cel zneutralizowany"
 
 
 def test_planista_odrzuca_obiekt_spoza_strefy() -> None:
@@ -158,77 +122,6 @@ def test_planista_wazy_ryzyko_pelnym_rozkladem_klas() -> None:
     decyzja = planista.aktualizuj_prognozy([pewny, niepewny])
 
     assert decyzja.kolejnosc_celow == (2, 1)
-
-
-def test_planista_respektuje_limit_strzalow_do_jednego_celu() -> None:
-    planista = PlanistaObrony(
-        Dzialko(),
-        KonfiguracjaPlanisty(
-            predkosc_pocisku=100.0,
-            czas_lotu_max=10.0,
-            maksymalna_liczba_strzalow_na_cel=1,
-        ),
-    )
-    planista.aktualizuj_prognozy([nieruchomy_cel(4, (100.0, 0.0, 100.0), 5.0)])
-    (komenda,) = planista.krok(4.0)
-
-    decyzja = planista.zglos_wynik(
-        WynikStrzalu(
-            strzal_id=komenda.strzal_id,
-            cel_id=4,
-            czas=4.0,
-            status=StatusWynikuStrzalu.CHYBIENIE,
-        )
-    )
-
-    assert decyzja.wybrany_cel_id is None
-    assert "limit strzałów" in (decyzja.oceny[0].powod_odrzucenia or "")
-
-
-def test_utrata_prognozy_nie_usuwa_aktywnego_zaangazowania() -> None:
-    planista = PlanistaObrony(
-        Dzialko(),
-        KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
-    )
-    cel = nieruchomy_cel(3, (100.0, 0.0, 100.0), 5.0)
-    planista.aktualizuj_prognozy([cel])
-    (komenda,) = planista.krok(4.0)
-
-    planista.usun_prognoze(3)
-    decyzja = planista.aktualizuj_prognozy([cel])
-
-    assert komenda.strzal_id in planista.aktywne_strzaly
-    assert decyzja.wybrany_cel_id is None
-    assert decyzja.oceny[0].powod_odrzucenia == "oczekiwanie na wynik aktywnego strzału"
-    assert planista.krok(1.0) == ()
-
-
-def test_planista_odrzuca_wynik_z_nieprawidlowym_czasem() -> None:
-    planista = PlanistaObrony(
-        Dzialko(),
-        KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0),
-    )
-    planista.aktualizuj_prognozy([nieruchomy_cel(3, (100.0, 0.0, 100.0), 5.0)])
-    (komenda,) = planista.krok(4.0)
-
-    with pytest.raises(ValueError, match="poprzedzać komendy"):
-        planista.zglos_wynik(
-            WynikStrzalu(
-                strzal_id=komenda.strzal_id,
-                cel_id=3,
-                czas=komenda.czas - 0.1,
-                status=StatusWynikuStrzalu.CHYBIENIE,
-            )
-        )
-    with pytest.raises(ValueError, match="przesunąć zegar"):
-        planista.zglos_wynik(
-            WynikStrzalu(
-                strzal_id=komenda.strzal_id,
-                cel_id=3,
-                czas=planista.dzialko.czas + 1.0,
-                status=StatusWynikuStrzalu.CHYBIENIE,
-            )
-        )
 
 
 def test_decyzja_planisty_ma_aktualny_czas_bez_dostepnego_planu() -> None:

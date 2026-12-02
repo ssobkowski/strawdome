@@ -10,7 +10,7 @@ from threading import Lock, get_ident
 
 from .balistyka import ModelPocisku
 from .dzialko import Dzialko, StanDzialka
-from .kontrakty import DecyzjaPlanisty, KomendaStrzalu, PrognozaCelu, WynikStrzalu
+from .kontrakty import DecyzjaPlanisty, KomendaStrzalu, PrognozaCelu
 from .planista import PlanistaObrony
 
 
@@ -43,12 +43,7 @@ class UsunieciePrognozy:
             raise ValueError("Identyfikator celu musi być nieujemną liczbą całkowitą.")
 
 
-@dataclass(frozen=True)
-class ZdarzenieWyniku:
-    wynik: WynikStrzalu
-
-
-type ZdarzenieDzialka = AktualizacjaPrognoz | UsunieciePrognozy | ZdarzenieWyniku
+type ZdarzenieDzialka = AktualizacjaPrognoz | UsunieciePrognozy
 
 
 class SterownikDzialka:
@@ -91,9 +86,6 @@ class SterownikDzialka:
     def usun_prognoze(self, czas: float, cel_id: int) -> None:
         self._opublikuj(czas, UsunieciePrognozy(czas, cel_id))
 
-    def opublikuj_wynik(self, wynik: WynikStrzalu) -> None:
-        self._opublikuj(wynik.czas, ZdarzenieWyniku(wynik))
-
     def _opublikuj(self, czas: float, zdarzenie: ZdarzenieDzialka) -> None:
         if not math.isfinite(czas):
             raise ValueError("Czas zdarzenia musi być skończony.")
@@ -116,18 +108,12 @@ class SterownikDzialka:
         wynik: list[AktualizacjaDzialka] = []
         while self._ma_zdarzenie_do(czas):
             _, _, zdarzenie = self._kolejka.get()
-            zdarzenie_czas = (
-                zdarzenie.czas
-                if isinstance(zdarzenie, (AktualizacjaPrognoz, UsunieciePrognozy))
-                else zdarzenie.wynik.czas
-            )
+            zdarzenie_czas = zdarzenie.czas
             self._przesun_do(zdarzenie_czas)
             if isinstance(zdarzenie, AktualizacjaPrognoz):
                 self.planista.aktualizuj_prognozy(list(zdarzenie.prognozy))
             elif isinstance(zdarzenie, UsunieciePrognozy):
                 self.planista.usun_prognoze(zdarzenie.cel_id)
-            else:
-                self.planista.zglos_wynik(zdarzenie.wynik)
             komendy = self.planista.wykonaj_gotowe()
             self._komendy.extend(komendy)
             wynik.append(self._migawka(komendy))

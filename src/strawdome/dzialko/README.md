@@ -11,8 +11,8 @@ predykcji, sterowanie uproszczonym działkiem oraz przygotowanie komendy strzał
 - oblicza kierunek, kąt lufy i przewidywany punkt przechwycenia,
 - symuluje obrót, odstęp między strzałami i przeładowanie,
 - wystawia `StanDzialka`, `DecyzjaPlanisty` i `KomendaStrzalu`,
-- przyjmuje `WynikStrzalu` i po trafieniu oznacza cel jako zneutralizowany oraz
-  usuwa go z aktywnego planu, a po chybieniu może zaplanować ponowienie.
+- po wygenerowaniu komendy oznacza cel jako ostrzelany i nie planuje drugiego
+  strzału do tego samego celu w tej wersji.
 
 Produkcyjny punkt wejścia stanowi `SterownikDzialka`. Przyjmuje gotowe
 `PrognozaCelu` przez `przetworz_prognozy()` albo przez thread-safe kolejkę
@@ -56,28 +56,9 @@ faktyczne trafienie.
 
 ## Integracja z modelem fizycznym
 
-Trzeba ustalić, który moduł jest autorytatywnym źródłem wyniku kolizji:
-
-1. **Model fizyczny kolegi** — otrzymuje `KomendaStrzalu`, symuluje pocisk i
-   zwraca `WynikStrzalu`. Jest to zalecany wariant, jeżeli kolega odpowiada za
-   fizykę pocisku.
-2. **Moduł działka** — sam symuluje pocisk i kolizję, ale musi otrzymywać
-   rzeczywiste stany lub trajektorię celu. Model kolegi może wtedy jedynie
-   wizualizować wynik.
-
-Do połączenia trzeba również uzgodnić:
-
-- wspólny zegar symulacji,
-- układ współrzędnych i jednostki,
-- fizyczne parametry pocisku,
-- promień lub regułę neutralizacji,
-- sposób usunięcia zneutralizowanego celu z modelu fizycznego,
-- przekazanie `WynikStrzalu` do `PlanistaObrony.zglos_wynik()`.
-
-Wynik musi wskazywać ten sam `strzal_id` i `cel_id` co komenda oraz nie może
-poprzedzać strzału. Sterownik produkcyjny porządkuje zdarzenia po czasie;
-integrator publikuje wynik przez `SterownikDzialka.opublikuj_wynik()` i wywołuje
-`przetworz_zdarzenia_do(wynik.czas)`.
+Model fizyczny otrzymuje `KomendaStrzalu` i może niezależnie symulować pocisk.
+Wersja 1 działka nie czeka na `WynikStrzalu` i nie planuje ponowień; wynik
+symulacji może zostać dodany w późniejszym rozszerzeniu.
 
 Domyślny `UproszczonyModelPocisku` używa stałej prędkości. Złożony model może
 dodatkowo udostępnić metodę `wyznacz_celowanie(...)`, zwracającą `Celowanie`

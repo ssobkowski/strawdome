@@ -10,10 +10,8 @@ import pytest
 from strawdome.dzialko import (
     Dzialko,
     PrognozaCelu,
-    StatusWynikuStrzalu,
     SterownikDzialka,
     UproszczonyModelPocisku,
-    WynikStrzalu,
 )
 from strawdome.physics import Trajectory
 
@@ -88,55 +86,18 @@ def test_drugi_konsument_nie_modyfikuje_planisty() -> None:
     assert isinstance(blad, RuntimeError)
 
 
-def test_aktywny_strzal_blokuje_drugi_i_hit_neutralizuje_cel() -> None:
+def test_ostrzelany_cel_nie_dostaje_drugiej_komendy() -> None:
     s = sterownik()
     s.przetworz_prognozy(0.0, [prognoza(3)])
     komenda = s.krok_do(4.0)[0]
     assert s.decyzja.wybrany_cel_id is None
-
-    s.opublikuj_wynik(
-        WynikStrzalu(
-            strzal_id=komenda.strzal_id,
-            cel_id=komenda.cel_id,
-            czas=4.0,
-            status=StatusWynikuStrzalu.TRAFIENIE,
-        )
-    )
-    s.przetworz_zdarzenia_do(4.0)
-    assert s.decyzja.wybrany_cel_id is None
-    assert s.decyzja.oceny[0].powod_odrzucenia == "cel zneutralizowany"
-
-
-def test_cancelled_nie_neutralizuje_celu() -> None:
-    s = sterownik()
-    s.przetworz_prognozy(0.0, [prognoza(4)])
-    komenda = s.krok_do(4.0)[0]
-    s.opublikuj_wynik(
-        WynikStrzalu(
-            strzal_id=komenda.strzal_id,
-            cel_id=komenda.cel_id,
-            czas=4.0,
-            status=StatusWynikuStrzalu.ANULOWANY,
-        )
-    )
-    s.przetworz_zdarzenia_do(4.0)
-    assert s.decyzja.wybrany_cel_id == 4
+    assert komenda.cel_id == 3
+    assert s.krok_do(8.0) == ()
 
 
 def test_komendy_maja_unikalne_id_i_rosnacy_czas() -> None:
     s = sterownik()
     s.przetworz_prognozy(0.0, [prognoza(5)])
     pierwsza = s.krok_do(4.0)[0]
-    s.opublikuj_wynik(
-        WynikStrzalu(
-            strzal_id=pierwsza.strzal_id,
-            cel_id=5,
-            czas=4.0,
-            status=StatusWynikuStrzalu.CHYBIENIE,
-        )
-    )
-    s.przetworz_zdarzenia_do(4.0)
-    druga = s.krok_do(8.0)[0]
-
-    assert druga.strzal_id != pierwsza.strzal_id
-    assert druga.czas > pierwsza.czas
+    assert pierwsza.strzal_id == 0
+    assert s.krok_do(8.0) == ()
