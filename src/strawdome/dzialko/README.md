@@ -19,7 +19,9 @@ Produkcyjny punkt wejścia stanowi `SterownikDzialka`. Przyjmuje gotowe
 `opublikuj_prognozy()` / `przetworz_zdarzenia_do()`. Nie przyjmuje skanów
 radaru, nie uruchamia klasyfikatora ani predyktora. `SterownikObrony` nie jest
 już potrzebny w głównym przykładzie; integrację radar → predykcja
-realizuje wspólny `pipeline.track_scenario()`.
+realizuje wspólny `pipeline.track_scenario()`. Publiczny adapter
+`strawdome.pipeline_adapter.przygotuj_pakiet_prognoz()` zamienia wynik pipeline
+na pakiet `PrognozaCelu` dla sterownika.
 
 `KomendaStrzalu` zawiera identyfikatory działka, celu i strzału, czas,
 pozycję wylotową, prędkość początkową, kąty oraz przewidywany punkt i czas

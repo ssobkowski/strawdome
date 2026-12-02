@@ -11,8 +11,9 @@ from typing import Any
 import numpy as np
 
 from strawdome.classification.classifier import load_model, make_dataset, train
-from strawdome.dzialko import Dzialko, PrognozaCelu, SterownikDzialka, UproszczonyModelPocisku
+from strawdome.dzialko import Dzialko, SterownikDzialka, UproszczonyModelPocisku
 from strawdome.pipeline import Track, track_scenario
+from strawdome.pipeline_adapter import przygotuj_pakiet_prognoz
 from strawdome.radar import RadarConfig
 from strawdome.scenario import ScenarioConfig, generate_scenario
 
@@ -21,33 +22,6 @@ def _model(sciezka: Path | None):
     if sciezka is not None:
         return load_model(sciezka)
     return train(*make_dataset(20, np.random.default_rng(5), n_jobs=1))
-
-
-def _prognoza(track: Track, scenario) -> PrognozaCelu | None:
-    ostatnia = next(
-        (
-            prediction
-            for prediction, estymata in reversed(
-                list(zip(track.predictions, track.estimates, strict=True))
-            )
-            if len(prediction.path.t) >= 2
-            and np.all(np.diff(prediction.path.t) > 0)
-        ),
-        None,
-    )
-    if ostatnia is None:
-        return None
-    rekord = next(r for r in scenario.threats if r.target_id == track.target_id)
-    return PrognozaCelu.z_predykcji(
-        cel_id=track.target_id,
-        klasa=track.kind,
-        predykcja=ostatnia,
-        czas_otrzymania=float(track.estimates[-1].t),
-        wartosc_strat=1.0,
-        prawdopodobienstwo_zagrozenia=float(rekord.hit_zone is not None),
-        prawdopodobienstwo_przechwycenia=1.0,
-        prawdopodobienstwa_klas=track.probabilities,
-    )
 
 
 def _wiersze_obserwacji(scenario, tracks: dict[int, Track]) -> list[dict[str, Any]]:
@@ -97,17 +71,13 @@ def main() -> None:
         np.random.default_rng(args.radar_seed),
         RadarConfig(),
     )
-    prognozy = [
-        prognoza
-        for track in tracks.values()
-        if (prognoza := _prognoza(track, scenario)) is not None
-    ]
+    pakiet = przygotuj_pakiet_prognoz(scenario, tracks)
+    prognozy = pakiet.prognozy
     sterownik = SterownikDzialka(
         Dzialko(), UproszczonyModelPocisku(predkosc_wylotowa=900.0, czas_lotu_max=60.0)
     )
-    czas = max((prognoza.czas_otrzymania for prognoza in prognozy), default=0.0)
-    sterownik.opublikuj_prognozy(czas, prognozy)
-    komendy = list(sterownik.krok_do(czas))
+    sterownik.opublikuj_prognozy(pakiet.czas, prognozy)
+    komendy = list(sterownik.krok_do(pakiet.czas))
     if scenario.threats:
         koniec = max(r.trajectory.impact_time for r in scenario.threats)
         komendy.extend(sterownik.krok_do(koniec))
