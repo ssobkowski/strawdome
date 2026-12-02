@@ -298,6 +298,11 @@ class SterownikObrony:
         sledzenie.estymaty = estymaty
         sledzenie.predykcja = predykcja
         sledzenie.ostatnia_aktualizacja_predykcji = koniec
+        if len(predykcja.path.t) < 2 or predykcja.path.impact_time <= koniec + 1e-9:
+            # Predyktor zwraca taki tor, gdy estymowany obiekt jest już przy ziemi.
+            # Nie jest to okno przechwycenia, więc usuń ewentualny starszy plan.
+            self.planista.usun_prognoze(cel_id)
+            return None
         wartosc = self.konfiguracja.wartosci_stref.get(
             predykcja.zone or "", self.konfiguracja.domyslna_wartosc_strefy
         )

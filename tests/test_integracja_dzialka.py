@@ -6,6 +6,7 @@ from typing import cast
 import numpy as np
 import pytest
 
+import strawdome.dzialko.integracja as modul_integracji
 from strawdome.dzialko import (
     Dzialko,
     KonfiguracjaIntegracji,
@@ -16,7 +17,8 @@ from strawdome.dzialko import (
     uruchom_lokalna_symulacje,
     zapisz_przebieg_jsonl,
 )
-from strawdome.physics import GRAVITY, simulate
+from strawdome.physics import GRAVITY, Trajectory, simulate
+from strawdome.prediction.predictor import Prediction
 from strawdome.radar import Measurement, RadarConfig, RadarDetection, RadarScan
 from strawdome.scenario import ProtectedZone, Scenario, ScenarioConfig, ThreatRecord
 from strawdome.threats import Threat
@@ -180,3 +182,33 @@ def test_sterownik_respektuje_skonfigurowane_minimum_pomiarow() -> None:
 
     assert aktualizacja is not None
     assert aktualizacja.sledzenia[0].klasa == "mortar"
+
+
+def test_sterownik_pomija_zakonczony_tor_predykcji(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def zakonczona_predykcja(estymata, _strefy, *, history):
+        del history
+        czasy = np.array([estymata.t, estymata.t])
+        stany = np.tile(estymata.state, (2, 1))
+        tor = Trajectory(czasy, stany)
+        return Prediction(tor, tor.impact_point, tor.impact_time, "city")
+
+    monkeypatch.setattr(modul_integracji, "predict", zakonczona_predykcja)
+    sterownik = SterownikObrony(
+        StalyKlasyfikator(),
+        (ProtectedZone("city", (0.0, 0.0), 3_000.0),),
+        PlanistaObrony(Dzialko()),
+        radar_config=RadarConfig(scan_period=0.5, position_std=0.1),
+    )
+
+    aktualizacja = None
+    for t in (0.0, 0.5, 1.0):
+        pozycja = np.array([-1000.0 + 100.0 * t, 0.0, 500.0 - 4.903325 * t**2])
+        aktualizacja = sterownik.przetworz_skan(
+            RadarScan(t, (RadarDetection(7, Measurement(t, pozycja)),))
+        )
+
+    assert aktualizacja is not None
+    assert aktualizacja.sledzenia[0].klasa == "mortar"
+    assert aktualizacja.decyzja.wybrany_cel_id is None
