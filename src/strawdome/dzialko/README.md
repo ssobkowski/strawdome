@@ -17,8 +17,9 @@ predykcji, sterowanie uproszczonym działkiem oraz przygotowanie komendy strzał
 Produkcyjny punkt wejścia stanowi `SterownikDzialka`. Przyjmuje gotowe
 `PrognozaCelu` przez `przetworz_prognozy()` albo przez thread-safe kolejkę
 `opublikuj_prognozy()` / `przetworz_zdarzenia_do()`. Nie przyjmuje skanów
-radaru, nie uruchamia klasyfikatora ani predyktora. `SterownikObrony` pozostaje
-adapterem demonstracyjnym starego przepływu radarowego.
+radaru, nie uruchamia klasyfikatora ani predyktora. `SterownikObrony` nie jest
+już potrzebny w głównym przykładzie; integrację radar → predykcja
+realizuje wspólny `pipeline.track_scenario()`.
 
 `KomendaStrzalu` zawiera identyfikatory działka, celu i strzału, czas,
 pozycję wylotową, prędkość początkową, kąty oraz przewidywany punkt i czas
@@ -32,19 +33,17 @@ Z katalogu głównego projektu wykonaj:
 uv run python examples/demo_integracja.py
 ```
 
-Skrypt generuje scenariusz wielocelowy, uruchamia radar, klasyfikację,
-predykcję, planistę i lokalny model kolizji. Na końcu wypisuje liczbę strzałów,
-trafień i chybień, a pełną telemetrię zapisuje domyślnie w
-`out/dzialko/przebieg-integracji.jsonl`. Inny powtarzalny przebieg można
+Skrypt generuje scenariusz wielocelowy, uruchamia wspólny pipeline radaru,
+klasyfikacji, EKF i predykcji, a następnie przekazuje gotowe prognozy do
+planisty działka. Telemetrię obserwacji i komend zapisuje domyślnie w
+`out/dzialko/pipeline.jsonl`. Inny powtarzalny przebieg można
 uzyskać przez parametry `--seed` i `--radar-seed`.
 
 ## Jak trafienie jest sprawdzane lokalnie
 
-Demonstracja `uruchom_lokalna_symulacje()` korzysta z uproszczonego modelu
-pocisku i porównuje jego trajektorię z prawdziwą trajektorią celu dostępną
-w wygenerowanym scenariuszu. Na tej podstawie tworzy `WynikStrzalu`, który
-wraca do planisty. Mechanizm ten służy do testów i pozwala uruchomić cały
-przepływ bez zewnętrznego modelu fizycznego.
+Główny przykład planuje komendy, ale nie rozstrzyga trafienia. Rzeczywisty
+model fizyczny powinien przyjąć `KomendaStrzalu` i zwrócić `WynikStrzalu`.
+Uproszczony model pocisku pozostaje dostępny do testów solvera celowania.
 
 W demonstracji parametry planowania pochodzą z jednego
 `UproszczonyModelPocisku`, który jest przekazany do planisty. Lokalny backend
@@ -55,7 +54,7 @@ Nie należy rozstrzygać rzeczywistego trafienia przez porównanie pocisku tylko
 z trajektorią przewidywaną. Taki wynik oznaczałby jedynie przewidywane, a nie
 faktyczne trafienie.
 
-## Czego brakuje do docelowego porównania
+## Integracja z modelem fizycznym
 
 Trzeba ustalić, który moduł jest autorytatywnym źródłem wyniku kolizji:
 
