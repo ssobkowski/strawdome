@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "scenario_id": "saturation",
+  "description": "Więcej zagrożeń niż można obsłużyć przed końcem prognoz; sprawdza selekcję pod presją czasu.",
+  "dt": 0.2,
+  "duration": 24.0,
+  "gun": {
+    "dzialko_id": 3,
+    "pozycja": [0.0, 0.0, 0.0],
+    "pojemnosc_magazynka": 2,
+    "predkosc_azymutu": 35.0,
+    "predkosc_kata_lufy": 25.0,
+    "odstep_miedzy_strzalami": 1.5,
+    "czas_przeladowania": 5.0
+  },
+  "planner": {
+    "predkosc_pocisku": 180.0,
+    "czas_lotu_max": 18.0,
+    "typ_pocisku": "interceptor-test",
+    "wagi_klas": {
+      "mortar": 0.7,
+      "rocket_short": 1.0,
+      "rocket_long": 1.5,
+      "cruise_missile": 1.7
+    },
+    "szerokosc_wiazki": 48,
+    "maksymalna_liczba_celow": 12
+  },
+  "updates": [
+    {
+      "received_at": 0.0,
+      "target_id": 301,
+      "class": "rocket_long",
+      "zone": "city",
+      "loss_value": 10.0,
+      "trajectory": [[0.0, 1800.0, 400.0, 1400.0, -120.0, -26.6667, -93.3333], [15.0, 0.0, 0.0, 0.0, -120.0, -26.6667, -93.3333]]
+    },
+    {
+      "received_at": 0.0,
+      "target_id": 302,
+      "class": "mortar",
+      "zone": "town_north",
+      "loss_value": 2.0,
+      "trajectory": [[0.0, -900.0, 1200.0, 900.0, 75.0, -100.0, -75.0], [12.0, 0.0, 0.0, 0.0, 75.0, -100.0, -75.0]]
+    },
+    {
+      "received_at": 0.0,
+      "target_id": 303,
+      "class": "rocket_short",
+      "zone": "airbase",
+      "loss_value": 6.0,
+      "trajectory": [[0.0, 800.0, -1400.0, 1100.0, -53.3333, 93.3333, -73.3333], [15.0, 0.0, 0.0, 0.0, -53.3333, 93.3333, -73.3333]]
+    },
+    {
+      "received_at": 0.0,
+      "target_id": 304,
+      "class": "cruise_missile",
+      "zone": "city",
+      "loss_value": 9.0,
+      "trajectory": [[0.0, -1700.0, -900.0, 500.0, 106.25, 56.25, -31.25], [16.0, 0.0, 0.0, 0.0, 106.25, 56.25, -31.25]]
+    },
+    {
+      "received_at": 2.0,
+      "target_id": 305,
+      "class": "rocket_short",
+      "zone": "town_north",
+      "loss_value": 4.0,
+      "trajectory": [[2.0, 1200.0, 1500.0, 1000.0, -75.0, -93.75, -62.5], [18.0, 0.0, 0.0, 0.0, -75.0, -93.75, -62.5]]
+    },
+    {
+      "received_at": 3.0,
+      "target_id": 306,
+      "class": "mortar",
+      "zone": "airbase",
+      "loss_value": 3.0,
+      "trajectory": [[3.0, -1000.0, 600.0, 900.0, 83.3333, -50.0, -75.0], [15.0, 0.0, 0.0, 0.0, 83.3333, -50.0, -75.0]]
+    },
+    {
+      "received_at": 0.0,
+      "target_id": 307,
+      "class": "rocket_long",
+      "zone": "city",
+      "loss_value": 15.0,
+      "trajectory": [[0.0, 6000.0, 0.0, 3000.0, -600.0, 0.0, -300.0], [10.0, 0.0, 0.0, 0.0, -600.0, 0.0, -300.0]]
+    },
+    {
+      "received_at": 0.0,
+      "target_id": 308,
+      "class": "drone",
+      "zone": null,
+      "loss_value": 1.0,
+      "trajectory": [[0.0, 1000.0, 2500.0, 400.0, 20.0, 0.0, 0.0], [24.0, 1480.0, 2500.0, 400.0, 20.0, 0.0, 0.0]]
+    }
+  ],
+  "shot_results": {}
+}
