@@ -20,13 +20,11 @@ from strawdome.radar import Measurement, RadarConfig, RadarDetection, RadarScan,
 from strawdome.scenario import Scenario
 from strawdome.world import HitEvent, InterceptorConfig, World
 
-DEFAULT_INTERCEPTOR = InterceptorConfig(
-    mass=20.0, diameter=0.08, cd=0.0, t_max=15.0, kill_radius=40.0
-)
+MUZZLE_SPEED = 900.0  # [m/s]
 
 DEFAULT_RADAR = RadarConfig(
-    scan_period=0.25,
-    position_std=8.0,
+    scan_period=0.5,
+    position_std=20.0,
     max_range=45_000.0,
     detection_probability=0.95,
     edge_detection_probability=0.75,
@@ -184,7 +182,7 @@ def run_simulation(
 
     radar_rng = radar_rng or np.random.default_rng(0)
     radar_config = radar_config or DEFAULT_RADAR
-    ic_cfg = interceptor_config or DEFAULT_INTERCEPTOR
+    ic_cfg = interceptor_config or InterceptorConfig()
 
     world = World(wind=scenario.wind, kill_radius=ic_cfg.kill_radius)
     for rec in scenario.threats:
@@ -202,7 +200,7 @@ def run_simulation(
         planista=PlanistaObrony(
             gun,
             KonfiguracjaPlanisty(
-                predkosc_pocisku=900.0,
+                predkosc_pocisku=MUZZLE_SPEED,
                 czas_lotu_max=ic_cfg.t_max,
                 wagi_klas=dict(DEFAULT_CLASS_WEIGHTS),
             ),
