@@ -26,8 +26,8 @@ def main(argv: list[str] | None = None) -> None:
     plot.add_argument("--target", type=int, help="plot forces of one ballistic threat by id")
 
     sim = sub.add_parser("simulate", help="run closed-loop defense simulation and plot in 3D")
-    sim.add_argument("--seed", type=int, default=8)
-    sim.add_argument("--radar-seed", type=int, default=18)
+    sim.add_argument("--seed", type=int, default=7)
+    sim.add_argument("--radar-seed", type=int, default=17)
     sim.add_argument("--model", type=Path, default=Path("models/classifier.joblib"))
     sim.add_argument("--animate", action="store_true", help="play back the simulation in 3D")
     sim.add_argument("--speed", type=float, default=5.0, help="playback speed multiplier")
@@ -88,6 +88,12 @@ def main(argv: list[str] | None = None) -> None:
                 f"IMPACT ({rec.hit_zone})" if rec.hit_zone else "safe"
             )
             print(f"  #{rec.target_id} {rec.threat.kind:15s} -> {status}")
+        for ev in result.events:
+            outcome = "hit" if ev.hit else "miss"
+            print(
+                f"  shot {ev.shot_id} vs #{ev.target_id}: {outcome} at t={ev.time:.1f} s, "
+                f"miss distance {ev.min_distance:.0f} m"
+            )
         if args.animate:
             animate_simulation(result, speed=args.speed, save=args.save)
         else:
