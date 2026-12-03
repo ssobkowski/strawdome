@@ -14,7 +14,6 @@ from strawdome.dzialko import (
     PlanistaObrony,
     SterownikDzialka,
 )
-from strawdome.pipeline_adapter import KonfiguracjaAdapteraPredykcji, przygotuj_pakiet_prognoz
 from strawdome.prediction.ekf import EkfConfig, EkfEstimate, motion_for_kind, track_ekf
 from strawdome.prediction.predictor import Prediction, predict
 from strawdome.radar import Measurement, RadarConfig, RadarDetection, RadarScan, scan_scenario
@@ -175,6 +174,14 @@ def run_simulation(
     predict_period: float = 1.0,
     classify_window: float = 10.0,
 ) -> SimulationResult:
+    # DO NOT HOIST THIS IMPORT to module level: pipeline_adapter imports Track from
+    # this module, so a top-level import here is a circular import and every entry
+    # point dies on startup.
+    from strawdome.pipeline_adapter import (
+        KonfiguracjaAdapteraPredykcji,
+        przygotuj_pakiet_prognoz,
+    )
+
     radar_rng = radar_rng or np.random.default_rng(0)
     radar_config = radar_config or DEFAULT_RADAR
     ic_cfg = interceptor_config or DEFAULT_INTERCEPTOR
