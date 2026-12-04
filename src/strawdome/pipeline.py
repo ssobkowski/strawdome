@@ -16,7 +16,8 @@ from strawdome.dzialko import (
 )
 from strawdome.prediction.ekf import EkfConfig, EkfEstimate, motion_for_kind, track_ekf
 from strawdome.prediction.predictor import Prediction, predict
-from strawdome.radar import Measurement, RadarConfig, RadarDetection, RadarScan, scan_scenario
+from strawdome.radar import Measurement, RadarConfig, RadarScan, scan_scenario
+from strawdome.runtime import scan_snapshot
 from strawdome.scenario import Scenario
 from strawdome.world import HitEvent, InterceptorConfig, World
 
@@ -121,13 +122,8 @@ class _LiveTrack:
 
 
 def _scan_world(world: World, radar_config: RadarConfig, rng: np.random.Generator) -> RadarScan:
-    detections: list[RadarDetection] = []
-    for target_id, pos in world.active_threats().items():
-        _, p_det = radar_config.coverage(pos)
-        if p_det > 0.0 and rng.random() < p_det:
-            noisy = pos + rng.normal(0.0, radar_config.position_std, size=3)
-            detections.append(RadarDetection(target_id, Measurement(world.t, noisy)))
-    return RadarScan(world.t, tuple(detections))
+    """Use the public live snapshot adapter; keep the batch API intact."""
+    return scan_snapshot(world.snapshot(), radar_config, rng)
 
 
 def _live_tracks(

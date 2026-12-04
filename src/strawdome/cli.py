@@ -31,7 +31,17 @@ def main(argv: list[str] | None = None) -> None:
     sim.add_argument("--model", type=Path, default=Path("models/classifier.joblib"))
     sim.add_argument("--animate", action="store_true", help="play back the simulation in 3D")
     sim.add_argument("--speed", type=float, default=5.0, help="playback speed multiplier")
-    sim.add_argument("--save", type=Path, help="write an image or animation instead of opening a window")
+    sim.add_argument(
+        "--save", type=Path, help="write an image or animation instead of opening a window"
+    )
+
+    live = sub.add_parser("live", help="run setup-only physics with live radar scans")
+    live.add_argument("--seed", type=int, default=0)
+    live.add_argument("--seconds", type=float, default=10.0, help="simulated seconds")
+    live.add_argument("--speed", type=float, default=1.0, help="sim speed multiplier")
+    live.add_argument("--dt", type=float, default=0.05)
+    live.add_argument("--scan-period", type=float, default=0.5)
+    live.add_argument("--radar-seed", type=int, default=0)
 
     args = parser.parse_args(argv)
     if args.command == "generate":
@@ -70,8 +80,8 @@ def main(argv: list[str] | None = None) -> None:
             model = load_model(args.model)
         else:
             print(f"{args.model} not found; training quick demo classifier...")
-            X, y = make_dataset(20, np.random.default_rng(2026), n_jobs=1)
-            model = train(X, y)
+            features, labels = make_dataset(20, np.random.default_rng(2026), n_jobs=1)
+            model = train(features, labels)
             save_model(model, args.model)
 
         sc = generate_scenario(
@@ -98,3 +108,41 @@ def main(argv: list[str] | None = None) -> None:
             animate_simulation(result, speed=args.speed, save=args.save)
         else:
             plot_simulation(result, save=args.save)
+    elif args.command == "live":
+        from strawdome.radar import RadarConfig
+        from strawdome.runtime import LiveSession, scan_snapshot
+        from strawdome.scenario import ScenarioConfig, generate_scenario_setup
+        from strawdome.world import World, WorldSnapshot
+
+        if args.scan_period <= 0.0:
+            parser.error("--scan-period must be positive")
+        setup = generate_scenario_setup(
+            0,
+            np.random.default_rng(args.seed),
+            ScenarioConfig(salvo_size=(4, 7), salvo_duration=5.0, p_aim_at_zone=0.8),
+        )
+        session = LiveSession.from_setup(setup, dt=args.dt, t_max=args.seconds)
+        config = RadarConfig(scan_period=args.scan_period)
+        radar_rng = np.random.default_rng(args.radar_seed)
+        next_scan = 0.0
+        detections = 0
+        event_count = 0
+
+        def observe(_world: World, snapshot: WorldSnapshot) -> None:
+            nonlocal next_scan, detections
+            if snapshot.t + 1e-9 < next_scan:
+                return
+            scan = scan_snapshot(snapshot, config, radar_rng)
+            detections += len(scan.detections)
+            print(
+                f"t={snapshot.t:6.2f} s  active={len(snapshot.threat_states)}  "
+                f"detections={len(scan.detections)}"
+            )
+            next_scan += args.scan_period
+
+        for frame in session.frames(speed=args.speed, on_tick=observe):
+            event_count += len(frame.events)
+        print(
+            f"finished at t={session.t:.2f} s: "
+            f"{detections} detections, {event_count} world events"
+        )
