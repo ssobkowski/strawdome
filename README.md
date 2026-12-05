@@ -8,6 +8,13 @@ uv run strawdome plot --seed 3
 uv run strawdome generate -n 100 --out data
 ```
 
+### Live 3D view (Rerun backend)
+
+```bash
+uv sync --extra rerun
+uv run --extra rerun strawdome live --view rerun --seconds 60 --speed 3
+```
+
 Single-object radar example (NumPy measurements and a Stone Soup Kalman filter):
 
 ```

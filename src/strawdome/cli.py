@@ -11,6 +11,18 @@ import numpy as np
 from strawdome.scenario import generate_dataset, generate_scenario, write_dataset
 
 
+def _load_classifier(path: Path):
+    from strawdome.classification.classifier import load_model, make_dataset, save_model, train
+
+    if path.exists():
+        return load_model(path)
+    print(f"{path} not found; training quick demo classifier...")
+    features, labels = make_dataset(20, np.random.default_rng(2026), n_jobs=1)
+    model = train(features, labels)
+    save_model(model, path)
+    return model
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="strawdome")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -35,13 +47,23 @@ def main(argv: list[str] | None = None) -> None:
         "--save", type=Path, help="write an image or animation instead of opening a window"
     )
 
-    live = sub.add_parser("live", help="run setup-only physics with live radar scans")
+    live = sub.add_parser("live", help="run the closed-loop defense in real time")
     live.add_argument("--seed", type=int, default=0)
-    live.add_argument("--seconds", type=float, default=10.0, help="simulated seconds")
+    live.add_argument("--seconds", type=float, default=600.0, help="simulated seconds limit")
     live.add_argument("--speed", type=float, default=1.0, help="sim speed multiplier")
     live.add_argument("--dt", type=float, default=0.05)
     live.add_argument("--scan-period", type=float, default=0.5)
     live.add_argument("--radar-seed", type=int, default=0)
+    live.add_argument("--model", type=Path, default=Path("models/classifier.joblib"))
+    live.add_argument(
+        "--view",
+        choices=("none", "rerun"),
+        default="none",
+        help="visualize the live world in 3D (requires the rerun extra)",
+    )
+    live.add_argument(
+        "--rrd", type=Path, help="write a Rerun .rrd recording instead of spawning a viewer"
+    )
 
     args = parser.parse_args(argv)
     if args.command == "generate":
@@ -71,18 +93,11 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(f"#{args.target} is {threat.kind}, not mortar/rocket")
         plot_threat(threat, save=args.save)
     elif args.command == "simulate":
-        from strawdome.classification.classifier import load_model, make_dataset, save_model, train
         from strawdome.pipeline import run_simulation
         from strawdome.plot import animate_simulation, plot_simulation
         from strawdome.scenario import ScenarioConfig
 
-        if args.model.exists():
-            model = load_model(args.model)
-        else:
-            print(f"{args.model} not found; training quick demo classifier...")
-            features, labels = make_dataset(20, np.random.default_rng(2026), n_jobs=1)
-            model = train(features, labels)
-            save_model(model, args.model)
+        model = _load_classifier(args.model)
 
         sc = generate_scenario(
             0,
@@ -94,8 +109,10 @@ def main(argv: list[str] | None = None) -> None:
         misses = sum(not e.hit for e in result.events)
         print(f"shots: {len(result.commands)}, hits: {hits}, misses: {misses}")
         for rec in sc.threats:
-            status = "HIT" if rec.target_id in result.intercepted_ids else (
-                f"IMPACT ({rec.hit_zone})" if rec.hit_zone else "safe"
+            status = (
+                "HIT"
+                if rec.target_id in result.intercepted_ids
+                else (f"IMPACT ({rec.hit_zone})" if rec.hit_zone else "safe")
             )
             print(f"  #{rec.target_id} {rec.threat.kind:15s} -> {status}")
         for ev in result.events:
@@ -109,40 +126,62 @@ def main(argv: list[str] | None = None) -> None:
         else:
             plot_simulation(result, save=args.save)
     elif args.command == "live":
-        from strawdome.radar import RadarConfig
-        from strawdome.runtime import LiveSession, scan_snapshot
+        from dataclasses import replace
+
+        from strawdome.pipeline import DEFAULT_RADAR, DefenseLoop
+        from strawdome.runtime import LiveSession
         from strawdome.scenario import ScenarioConfig, generate_scenario_setup
         from strawdome.world import World, WorldSnapshot
 
         if args.scan_period <= 0.0:
             parser.error("--scan-period must be positive")
+        if args.rrd is not None and args.view != "rerun":
+            parser.error("--rrd requires --view rerun")
         setup = generate_scenario_setup(
             0,
             np.random.default_rng(args.seed),
             ScenarioConfig(salvo_size=(4, 7), salvo_duration=5.0, p_aim_at_zone=0.8),
         )
         session = LiveSession.from_setup(setup, dt=args.dt, t_max=args.seconds)
-        config = RadarConfig(scan_period=args.scan_period)
-        radar_rng = np.random.default_rng(args.radar_seed)
-        next_scan = 0.0
-        detections = 0
+        defense = DefenseLoop(
+            setup,
+            _load_classifier(args.model),
+            radar_rng=np.random.default_rng(args.radar_seed),
+            radar_config=replace(DEFAULT_RADAR, scan_period=args.scan_period),
+        )
         event_count = 0
 
-        def observe(_world: World, snapshot: WorldSnapshot) -> None:
-            nonlocal next_scan, detections
-            if snapshot.t + 1e-9 < next_scan:
-                return
-            scan = scan_snapshot(snapshot, config, radar_rng)
-            detections += len(scan.detections)
-            print(
-                f"t={snapshot.t:6.2f} s  active={len(snapshot.threat_states)}  "
-                f"detections={len(scan.detections)}"
-            )
-            next_scan += args.scan_period
+        def observe(world: World, snapshot: WorldSnapshot) -> None:
+            seen, shots = defense.detections, len(defense.commands)
+            defense(world, snapshot)
+            for cmd in defense.commands[shots:]:
+                print(f"t={snapshot.t:6.2f} s  shot {cmd.strzal_id} -> #{cmd.cel_id}")
+            if defense.detections != seen:
+                print(
+                    f"t={snapshot.t:6.2f} s  active={len(snapshot.threat_states)}  "
+                    f"detections={defense.detections - seen}"
+                )
 
-        for frame in session.frames(speed=args.speed, on_tick=observe):
-            event_count += len(frame.events)
+        if args.view == "rerun":
+            from strawdome.rerun_view import RerunView
+
+            try:
+                view = RerunView(
+                    session,
+                    zones=setup.config.zones,
+                    speed=args.speed,
+                    on_tick=observe,
+                    save_path=args.rrd,
+                )
+            except ImportError as exc:
+                parser.error(str(exc))
+            defense.on_scan = view.log_scan
+            view.run()
+            event_count = len(session.world.timeline)
+        else:
+            for frame in session.frames(speed=args.speed, on_tick=observe):
+                event_count += len(frame.events)
         print(
-            f"finished at t={session.t:.2f} s: "
-            f"{detections} detections, {event_count} world events"
+            f"finished at t={session.t:.2f} s: {len(defense.commands)} shots, "
+            f"{defense.detections} detections, {event_count} world events"
         )
