@@ -17,8 +17,7 @@ from strawdome.dzialko import (
 )
 from strawdome.prediction.ekf import EkfConfig, EkfEstimate, motion_for_kind, track_ekf
 from strawdome.prediction.predictor import Prediction, predict
-from strawdome.radar import Measurement, RadarConfig, RadarScan, scan_scenario
-from strawdome.runtime import scan_snapshot
+from strawdome.radar import LiveRadar, Measurement, RadarConfig, RadarScan, scan_scenario
 from strawdome.scenario import Scenario, ScenarioSetup
 from strawdome.world import HitEvent, InterceptorConfig, World, WorldSnapshot
 
@@ -205,15 +204,15 @@ class DefenseLoop:
         self._live: dict[int, _LiveTrack] = {}
         self._engaged: set[int] = set()
         self._removed: set[int] = set()
-        self._next_scan = 0.0
+        self._radar = LiveRadar(self.radar_config, self.radar_rng)
         self._next_predict = 0.0
 
     def __call__(self, world: World, snapshot: WorldSnapshot) -> None:
         from strawdome.pipeline_adapter import przygotuj_pakiet_prognoz
 
-        if world.t + 1e-9 < self._next_scan:
+        scan = self._radar.update(snapshot)
+        if scan is None:
             return
-        scan = scan_snapshot(snapshot, self.radar_config, self.radar_rng)
         self.detections += len(scan.detections)
         if self.on_scan is not None:
             self.on_scan(scan)
@@ -221,8 +220,6 @@ class DefenseLoop:
             self._live.setdefault(detection.target_id, _LiveTrack()).measurements.append(
                 detection.measurement
             )
-        self._next_scan += self.radar_config.scan_period
-
         if world.t + 1e-9 >= self._next_predict:
             tracks = _live_tracks(
                 self.setup,

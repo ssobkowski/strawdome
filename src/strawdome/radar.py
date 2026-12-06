@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterator
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
@@ -24,6 +24,7 @@ from strawdome.physics import Trajectory, Vec
 
 if TYPE_CHECKING:
     from strawdome.scenario import Scenario
+    from strawdome.world import WorldSnapshot
 
 
 type RadarVisibility = Literal["visible", "out_of_range", "out_of_sector"]
@@ -131,6 +132,59 @@ def _noisy_measurement(
     return Measurement(t, position + rng.normal(0.0, position_std, size=3))
 
 
+def _scan_positions(
+    t: float,
+    positions: Iterable[tuple[int, Vec]],
+    rng: np.random.Generator,
+    config: RadarConfig,
+) -> RadarScan:
+    detections = []
+    for target_id, position in positions:
+        visibility, probability = config.coverage(position)
+        if visibility != "visible":
+            continue
+        if probability < 1 and rng.random() >= probability:
+            continue
+        measurement = _noisy_measurement(t, position, rng, config.position_std)
+        detections.append(RadarDetection(target_id, measurement))
+    return RadarScan(t, tuple(detections))
+
+
+def scan_snapshot(
+    snapshot: WorldSnapshot, config: RadarConfig | None, rng: np.random.Generator
+) -> RadarScan:
+    """Scan the active positions from a single live snapshot at its simulation time."""
+    return _scan_positions(
+        snapshot.t, snapshot.active_threat_positions.items(), rng, config or RadarConfig()
+    )
+
+
+@dataclass
+class LiveRadar:
+    """Schedule scans on the simulation clock, one instance per live session."""
+
+    config: RadarConfig
+    rng: np.random.Generator
+    _next_tick: int = field(default=0, init=False, repr=False)
+
+    def update(self, snapshot: WorldSnapshot) -> RadarScan | None:
+        """Scan on the first snapshot due for a scan period; otherwise return None.
+
+        Pass snapshots in time order. When a step crosses several scan ticks, the
+        current snapshot supplies just one scan, timed at the actual sample time.
+        A scan with no detections is returned as an empty RadarScan.
+        """
+        period = self.config.scan_period
+        tolerance = min(1e-9, period * 1e-6)  # rounding from successive world steps
+        due_tick = math.floor((snapshot.t + tolerance) / period)
+        if due_tick < self._next_tick:
+            return None
+
+        scan = scan_snapshot(snapshot, self.config, self.rng)
+        self._next_tick = due_tick + 1
+        return scan
+
+
 def measure_trajectory(
     trajectory: Trajectory, rng: np.random.Generator, config: RadarConfig | None = None
 ) -> Iterator[Measurement]:
@@ -163,21 +217,15 @@ def scan_scenario(
             continue
 
         sample_time = np.array([t])
-        detections = []
+        positions = []
         for record in scenario.threats:
             trajectory = record.trajectory
             if not trajectory.t[0] <= t < trajectory.t[-1]:
                 continue
             position = trajectory.sample(sample_time)[0, :3]
-            visibility, probability = config.coverage(position)
-            if visibility != "visible":
-                continue
-            if probability < 1 and rng.random() >= probability:
-                continue
-            measurement = _noisy_measurement(t, position, rng, config.position_std)
-            detections.append(RadarDetection(record.target_id, measurement))
+            positions.append((record.target_id, position))
 
-        yield RadarScan(t, tuple(detections))
+        yield _scan_positions(t, positions, rng, config)
 
 
 def track_trajectory(

@@ -1,8 +1,10 @@
 import math
+from dataclasses import replace
 
 import numpy as np
 
 from strawdome.livefeed import LiveFeed
+from strawdome.radar import LiveRadar, RadarConfig, RadarScan
 from strawdome.runtime import LiveSession
 from strawdome.threats import Mortar
 from strawdome.world import EventKind
@@ -59,3 +61,30 @@ def test_live_feed_calls_on_tick_before_steps() -> None:
 
     assert np.allclose(seen, [0.0, 0.05, 0.1, 0.15])
     assert math.isclose(feed.poll().snapshot.t, 0.2)
+
+
+def test_live_radar_emits_scans_as_the_world_advances() -> None:
+    threat = replace(_mortar(), launch_time=0.13)
+    session = LiveSession.from_threats([threat], dt=0.05, t_max=0.5)
+    radar = LiveRadar(RadarConfig(scan_period=0.2), np.random.default_rng(4))
+    scans: list[RadarScan] = []
+
+    def observe(_world, snapshot) -> None:
+        scan = radar.update(snapshot)
+        if scan is not None:
+            scans.append(scan)
+
+    frames = session.frames(on_tick=observe)
+    next(frames)
+    assert scans == [RadarScan(0.0, ())]
+    for _ in range(4):
+        next(frames)
+
+    assert session.active
+    np.testing.assert_allclose([scan.t for scan in scans], [0.0, 0.2])
+    first_detection = scans[1].detections[0]
+    assert first_detection.target_id == 0
+    assert first_detection.measurement.t == scans[1].t
+
+    list(frames)
+    np.testing.assert_allclose([scan.t for scan in scans], [0.0, 0.2, 0.4])

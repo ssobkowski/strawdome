@@ -2,9 +2,16 @@ import numpy as np
 import pytest
 
 from strawdome.physics import Trajectory
-from strawdome.radar import RadarConfig, measure_trajectory, scan_scenario, track_trajectory
+from strawdome.radar import (
+    LiveRadar,
+    RadarConfig,
+    measure_trajectory,
+    scan_scenario,
+    track_trajectory,
+)
 from strawdome.scenario import Scenario, ScenarioConfig, ThreatRecord
 from strawdome.threats import make_threat
+from strawdome.world import WorldSnapshot
 
 
 def straight_trajectory() -> Trajectory:
@@ -54,6 +61,37 @@ def make_scan_scenario(*flights: tuple[int, Trajectory]) -> Scenario:
 
 def stationary(start: float, end: float, position: tuple[float, float, float]) -> Trajectory:
     return Trajectory(np.array([start, end]), np.tile([*position, 0.0, 0.0, 0.0], (2, 1)))
+
+
+def test_live_radar_and_offline_scans_use_the_same_measurement_model() -> None:
+    scenario = make_scan_scenario(
+        (3, stationary(0.0, 1.0, (0.0, 0.0, 0.0))),
+        (1, stationary(0.0, 1.0, (0.0, 25.0, 0.0))),
+        (2, stationary(0.0, 1.0, (0.0, -25.0, 0.0))),
+        (5, stationary(0.0, 1.0, (0.0, 110.0, 0.0))),
+    )
+    config = RadarConfig(max_range=100.0, edge_detection_probability=0.5, azimuth_width_deg=90.0)
+    truth = {record.target_id: record.trajectory.states[0] for record in scenario.threats}
+    snapshot = WorldSnapshot(t=0.0, threat_states=truth, interceptor_states={9: np.zeros(6)})
+
+    online = LiveRadar(config, np.random.default_rng(2)).update(snapshot)
+    offline = next(scan_scenario(scenario, np.random.default_rng(2), config))
+
+    assert online is not None
+    assert online.t == offline.t == 0.0
+    assert [d.target_id for d in online.detections] == [d.target_id for d in offline.detections]
+    assert [d.target_id for d in online.detections] == [3, 1]
+    for live, batch in zip(online.detections, offline.detections, strict=True):
+        assert live.measurement.t == snapshot.t
+        np.testing.assert_array_equal(live.measurement.position, batch.measurement.position)
+
+
+def test_live_radar_uses_one_current_snapshot_when_scan_ticks_are_skipped() -> None:
+    radar = LiveRadar(RadarConfig(scan_period=0.5), np.random.default_rng(4))
+    scans = [radar.update(WorldSnapshot(t, {}, {})) for t in (0.0, 0.49, 1.7, 1.7, 1.9, 2.0)]
+
+    np.testing.assert_allclose([scan.t for scan in scans if scan is not None], [0.0, 1.7, 2.0])
+    assert all(not scan.detections for scan in scans if scan is not None)
 
 
 def test_scenario_scans_share_a_clock_and_keep_empty_scans() -> None:

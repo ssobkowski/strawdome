@@ -5,10 +5,8 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from typing import Protocol
 
-import numpy as np
-
 from strawdome.physics import Vec
-from strawdome.radar import Measurement, RadarConfig, RadarDetection, RadarScan
+from strawdome.radar import scan_snapshot as scan_snapshot
 from strawdome.threats import Threat
 from strawdome.world import World, WorldEvent, WorldSnapshot
 
@@ -22,22 +20,6 @@ class WorldSetup(Protocol):
 
     @property
     def threats(self) -> Iterable[Threat]: ...
-
-
-def scan_snapshot(
-    snapshot: WorldSnapshot,
-    config: RadarConfig | None,
-    rng: np.random.Generator,
-) -> RadarScan:
-    cfg = config or RadarConfig()
-    detections: list[RadarDetection] = []
-    for target_id, position in snapshot.active_threat_positions.items():
-        _, probability = cfg.coverage(position)
-        if probability <= 0.0 or rng.random() >= probability:
-            continue
-        noisy = position + rng.normal(0.0, cfg.position_std, size=3)
-        detections.append(RadarDetection(target_id, Measurement(snapshot.t, noisy)))
-    return RadarScan(snapshot.t, tuple(detections))
 
 
 class LiveSession:
