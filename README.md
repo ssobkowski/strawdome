@@ -8,6 +8,13 @@ uv run strawdome plot --seed 3
 uv run strawdome generate -n 100 --out data
 ```
 
+### Live 3D view (Rerun backend)
+
+```bash
+uv sync --extra rerun
+uv run --extra rerun strawdome live --view rerun --seconds 60 --speed 3
+```
+
 Single-object radar example (NumPy measurements and a Stone Soup Kalman filter):
 
 ```
@@ -43,14 +50,22 @@ the horizontal sector. `azimuth_center_deg` is measured clockwise from north and
 `detection_probability`, or interpolates towards `edge_detection_probability` at
 `max_range` when the edge value is provided. The library defaults are unlimited range,
 360-degree coverage and certain detection. Detected positions use the existing Gaussian
-position noise and stay in the shared ENU coordinate frame. See [the radar handoff](RADAR_HANDOFF.md)
-for CLI options, examples and the EKF integration.
+position noise and stay in the shared ENU coordinate frame.
 
 Each `RadarDetection` contains a simulator `target_id` and an unchanged `Measurement`
 with `t` and `position`. IDs are local to the scenario. To feed the EKF or classifier,
 group `detection.measurement` by `detection.target_id` in scan order. Keep the original
 timestamps and pass each object's measurements separately. The EKF needs two measurements
 to start. The classifier's quadratic fit needs at least three distinct measurement times.
+
+In live mode, `LiveRadar(config, rng)` consumes `WorldSnapshot` instances from a
+`LiveSession`. It shares the range, sector, detection and noise model with the batch
+scanner, sampling only the active positions in the current snapshot. Its `update`
+method returns `None` between scan ticks and a `RadarScan` on a scan tick, even when
+that scan has zero detections. If a physics step crosses several scan ticks, the
+radar emits one scan at the snapshot's actual time and skips the elapsed ticks.
+`scan_period` is measured in simulation seconds. `LiveSession` controls how quickly
+simulation time advances relative to wall-clock time.
 
 ## Predictor
 
@@ -103,4 +118,18 @@ Classifier uses RandomForestClassifier model to classify threat type by features
 uv run python examples/classifier.py
     --retrain
     --model <path/to/model.joblib>
+```
+
+## Pipeline
+
+### How to run example
+
+```bash
+uv run python examples/scenario_tracking.py
+    --seed SEED
+    --radar-seed RADAR_SEED
+    --max-range MAX_RANGE
+    --detection-probability DETECTION_PROBABILITY
+    --model MODEL
+    --salvo-size MIN MAX
 ```

@@ -8,9 +8,11 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
+from matplotlib.animation import FuncAnimation
 from mpl_toolkits.mplot3d import proj3d
 
 from strawdome.physics import GRAVITY, SPEED_OF_SOUND, Vec, air_density, drag_acceleration
+from strawdome.pipeline import SimulationResult
 from strawdome.scenario import Scenario
 from strawdome.threats import Ballistic, Rocket
 
@@ -132,6 +134,172 @@ def plot_scenario(sc: Scenario, save: Path | None = None) -> None:
     )
     ax.legend(loc="upper left", fontsize="small")
     _show(fig, save)
+
+
+def plot_simulation(result: SimulationResult, save: Path | None = None) -> None:
+    """3D plot of a full closed-loop simulation (threats, interceptors, hits)."""
+    sc = result.scenario
+    world = result.world
+    intercepted = result.intercepted_ids
+
+    fig = plt.figure(figsize=(11, 8))
+    ax = fig.add_subplot(projection="3d")
+    km = 1e-3
+
+    theta = np.linspace(0, 2 * math.pi, 100)
+    for z in sc.config.zones:
+        ax.plot(
+            (z.center[0] + z.radius * np.sin(theta)) * km,
+            (z.center[1] + z.radius * np.cos(theta)) * km,
+            0,
+            color="tab:green",
+        )
+        ax.text(z.center[0] * km, z.center[1] * km, 0, z.name, color="tab:green")
+
+    for rec in sc.threats:
+        body = world.threats[rec.target_id]
+        pos = body.trajectory.pos * km
+        if rec.target_id in intercepted:
+            color = "tab:orange"
+            status = "hit"
+        elif rec.is_threat:
+            color = "tab:red"
+            status = "impact"
+        else:
+            color = "tab:blue"
+            status = "safe"
+        ax.plot(*pos.T, color=color, label=f"#{rec.target_id} {rec.threat.kind} ({status})")
+        marker = "*" if rec.target_id in intercepted else "x"
+        ax.scatter(*pos[-1], marker=marker, s=90 if marker == "*" else 60, color=color)
+
+    for idx, ic in enumerate(world.interceptors.values()):
+        pos = ic.trajectory.pos * km
+        ax.plot(
+            *pos.T,
+            color="tab:cyan",
+            ls="--",
+            lw=1.2,
+            label="interceptor" if idx == 0 else None,
+        )
+
+    _rotating_compass(fig, ax, sc.wind, (0.78, 0.04, 0.18, 0.18))
+
+    hits = sum(e.hit for e in result.events)
+    ax.set_xlabel("east [km]")
+    ax.set_ylabel("north [km]")
+    ax.set_zlabel("up [km]")
+    ax.set_title(
+        f"simulation (scenario {sc.scenario_id}): "
+        f"{len(result.commands)} shots, {hits} hits\n{_wind_label(sc.wind)}"
+    )
+    ax.legend(loc="upper left", fontsize="small")
+    _show(fig, save)
+
+
+def animate_simulation(
+    result: SimulationResult,
+    *,
+    speed: float = 5.0,
+    fps: int = 30,
+    save: Path | None = None,
+) -> None:
+    """3D playback animation of a completed simulation."""
+    sc = result.scenario
+    world = result.world
+    intercepted = result.intercepted_ids
+    km = 1e-3
+
+    all_trajs = [b.trajectory for b in world.threats.values()] + [
+        b.trajectory for b in world.interceptors.values()
+    ]
+    t_end = max(float(tr.t[-1]) for tr in all_trajs)
+    all_pos = np.vstack([tr.pos for tr in all_trajs]) * km
+
+    fig = plt.figure(figsize=(11, 8))
+    ax = fig.add_subplot(projection="3d")
+
+    theta = np.linspace(0, 2 * math.pi, 100)
+    for z in sc.config.zones:
+        ax.plot(
+            (z.center[0] + z.radius * np.sin(theta)) * km,
+            (z.center[1] + z.radius * np.cos(theta)) * km,
+            0,
+            color="tab:green",
+        )
+        ax.text(z.center[0] * km, z.center[1] * km, 0, z.name, color="tab:green")
+
+    threat_artists = []
+    for rec in sc.threats:
+        tr = world.threats[rec.target_id].trajectory
+        color = (
+            "tab:orange"
+            if rec.target_id in intercepted
+            else ("tab:red" if rec.is_threat else "tab:blue")
+        )
+        (trail,) = ax.plot([], [], [], color=color, label=f"#{rec.target_id} {rec.threat.kind}")
+        (head,) = ax.plot([], [], [], marker="o", ms=5, color=color, ls="")
+        threat_artists.append((tr, trail, head))
+
+    ic_artists = []
+    for idx, ic in enumerate(world.interceptors.values()):
+        tr = ic.trajectory
+        (trail,) = ax.plot(
+            [], [], [], color="tab:cyan", ls="--", lw=1.2, label="interceptor" if idx == 0 else None
+        )
+        (head,) = ax.plot([], [], [], marker="o", ms=4, color="tab:cyan", ls="")
+        ic_artists.append((tr, trail, head))
+
+    hit_events = [e for e in result.events if e.hit]
+    hit_artists = [
+        (e.time, e.point * km, ax.plot([], [], [], marker="*", ms=10, color="tab:orange", ls="")[0])
+        for e in hit_events
+    ]
+
+    pad = 1.0
+    ax.set_xlim(all_pos[:, 0].min() - pad, all_pos[:, 0].max() + pad)
+    ax.set_ylim(all_pos[:, 1].min() - pad, all_pos[:, 1].max() + pad)
+    ax.set_zlim(0.0, max(all_pos[:, 2].max() * 1.1, 1.0))
+    ax.set_xlabel("east [km]")
+    ax.set_ylabel("north [km]")
+    ax.set_zlabel("up [km]")
+    ax.legend(loc="upper left", fontsize="small")
+    _rotating_compass(fig, ax, sc.wind, (0.78, 0.04, 0.18, 0.18))
+    title = ax.set_title("")
+
+    dt_frame = speed / fps
+    n_frames = max(1, int(math.ceil(t_end / dt_frame)) + 1)
+
+    def update(frame: int) -> None:
+        t = min(frame * dt_frame, t_end)
+        for tr, trail, head in threat_artists + ic_artists:
+            if t < tr.t[0]:
+                trail.set_data_3d([], [], [])
+                head.set_data_3d([], [], [])
+                continue
+            i = int(np.searchsorted(tr.t, t, side="right"))
+            pts = tr.pos[:i] * km
+            trail.set_data_3d(pts[:, 0], pts[:, 1], pts[:, 2])
+            if t <= tr.t[-1]:
+                head.set_data_3d([pts[-1, 0]], [pts[-1, 1]], [pts[-1, 2]])
+            else:
+                head.set_data_3d([], [], [])
+
+        for hit_t, pt, marker in hit_artists:
+            if t >= hit_t:
+                marker.set_data_3d([pt[0]], [pt[1]], [pt[2]])
+            else:
+                marker.set_data_3d([], [], [])
+
+        title.set_text(
+            f"simulation (scenario {sc.scenario_id})  t = {t:.1f} / {t_end:.1f} s  "
+            f"({speed:g}x)\n{_wind_label(sc.wind)}"
+        )
+
+    anim = FuncAnimation(fig, update, frames=n_frames, interval=1000 / fps, repeat=False)
+    if save:
+        anim.save(save, fps=fps)
+    else:
+        plt.show()
 
 
 def plot_threat(threat: Ballistic, save: Path | None = None) -> None:

@@ -1,3 +1,5 @@
+"""Offline scenario setup"""
+
 from __future__ import annotations
 
 import csv
@@ -69,15 +71,23 @@ class Scenario:
     threats: list[ThreatRecord]
 
 
+@dataclass(frozen=True)
+class ScenarioSetup:
+    scenario_id: int
+    config: ScenarioConfig
+    wind: Vec
+    threats: tuple[Threat, ...]
+
+
 def _uniform_in_disc(rng: np.random.Generator, center: tuple[float, float], radius: float) -> Vec:
     r = radius * math.sqrt(rng.random())
     a = rng.uniform(0, 2 * math.pi)
     return np.array([center[0] + r * math.sin(a), center[1] + r * math.cos(a), 0.0])
 
 
-def generate_scenario(
+def generate_scenario_setup(
     scenario_id: int, rng: np.random.Generator, config: ScenarioConfig | None = None
-) -> Scenario:
+) -> ScenarioSetup:
     config = config or ScenarioConfig()
     kinds = list(config.kind_weights)
     weights = np.array([config.kind_weights[k] for k in kinds])
@@ -91,27 +101,44 @@ def generate_scenario(
     )  # jeden wiatr na cały scenariusz
     n = int(rng.integers(config.salvo_size[0], config.salvo_size[1] + 1))
     launch_bearing = float(rng.uniform(*config.attacker_sector))  # one launch area per salvo
-    records: list[ThreatRecord] = []
-    for target_id in range(n):
+    threats: list[Threat] = []
+    for _ in range(n):
         kind = str(rng.choice(kinds, p=weights / weights.sum()))
         if rng.random() < config.p_aim_at_zone:
             zone = config.zones[int(rng.integers(len(config.zones)))]
             aim = _uniform_in_disc(rng, zone.center, zone.radius)
         else:
             aim = _uniform_in_disc(rng, (0.0, 0.0), config.open_area_radius)
-        threat = make_threat(
-            kind,
-            rng,
-            aim_point=aim,
-            launch_time=float(rng.uniform(0, config.salvo_duration)),
-            launch_bearing=launch_bearing + float(rng.normal(0, math.radians(10))),
-            wind=wind,
+        threats.append(
+            make_threat(
+                kind,
+                rng,
+                aim_point=aim,
+                launch_time=float(rng.uniform(0, config.salvo_duration)),
+                launch_bearing=launch_bearing + float(rng.normal(0, math.radians(10))),
+                wind=wind,
+            )
         )
-        traj = threat.fly()
-        hit = next((z.name for z in config.zones if z.contains(traj.impact_point)), None)
-        records.append(ThreatRecord(target_id, threat, traj, hit))
 
-    return Scenario(scenario_id, config, wind, records)
+    return ScenarioSetup(scenario_id, config, wind, tuple(threats))
+
+
+def scenario_from_setup(setup: ScenarioSetup) -> Scenario:
+    records: list[ThreatRecord] = []
+    for target_id, threat in enumerate(setup.threats):
+        traj = threat.fly()
+        hit = next(
+            (z.name for z in setup.config.zones if z.contains(traj.impact_point)),
+            None,
+        )
+        records.append(ThreatRecord(target_id, threat, traj, hit))
+    return Scenario(setup.scenario_id, setup.config, setup.wind, records)
+
+
+def generate_scenario(
+    scenario_id: int, rng: np.random.Generator, config: ScenarioConfig | None = None
+) -> Scenario:
+    return scenario_from_setup(generate_scenario_setup(scenario_id, rng, config))
 
 
 def generate_dataset(n: int, seed: int = 0, config: ScenarioConfig | None = None) -> list[Scenario]:

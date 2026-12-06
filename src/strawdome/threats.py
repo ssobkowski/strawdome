@@ -199,11 +199,12 @@ class Cruise(Threat):
     max_accel: float = 0.5 * G  # [m/s^2]
     response_time: float = 2.0  # [s]
     dt: float = 0.1
+    wind: Vec
 
     def initial_state(self) -> Vec:
         hdg = bearing(self.launch_point, self.aim_point)
         v0 = self.cruise_speed * direction(hdg, math.radians(15))
-        return np.concatenate((self.launch_point, v0))
+        return np.concatenate((self.launch_point, v0 + self.wind))
 
     def commanded_velocity(self, t: float, pos: Vec) -> Vec:
         to_aim = self.aim_point - pos
@@ -218,7 +219,8 @@ class Cruise(Threat):
         return np.array([self.cruise_speed * math.sin(hdg), self.cruise_speed * math.cos(hdg), vz])
 
     def acceleration(self, t: float, s: Vec) -> Vec:
-        a = (self.commanded_velocity(t, s[:3]) - s[3:]) / self.response_time
+        v_rel = s[3:] - self.wind
+        a = (self.commanded_velocity(t, s[:3]) - v_rel) / self.response_time
         norm = float(np.linalg.norm(a))
         if norm > self.max_accel:
             a = a * (self.max_accel / norm)
@@ -391,6 +393,7 @@ def make_threat(
             kind=kind,
             launch_point=launch_point,
             launch_time=launch_time,
+            wind=wind,
             aim_point=aim_point,
             weave_phase=float(rng.uniform(0, 2 * math.pi)),
             **params,

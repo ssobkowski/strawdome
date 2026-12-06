@@ -36,7 +36,9 @@ def main() -> None:
         estimates = list(track_ekf(measure_trajectory(trajectory, rng), config))
     else:
         estimates = list(track_trajectory(trajectory, rng))
-    predictions = [predict(e, DEFAULT_ZONES) for e in estimates]
+    predictions = [
+        predict(e, DEFAULT_ZONES, history=estimates[: i + 1]) for i, e in enumerate(estimates)
+    ]
 
     true_zone = next((z.name for z in DEFAULT_ZONES if z.contains(trajectory.impact_point)), None)
     print(f"{args.kind}: true impact {trajectory.impact_point[:2].round(0)} zone={true_zone}")
