@@ -45,3 +45,35 @@ def test_celowanie_znajduje_wysoki_tor_gdy_niski_byl_przed_poczatkiem_szukania()
     assert wynik is not None
     assert wynik.czas_spotkania > 10.0
     assert wynik.kat_lufy > 80.0
+
+
+def test_celowanie_moze_wybrac_niski_albo_wysoki_tor() -> None:
+    czasy = np.array([0.0, 25.0])
+    stan = np.array([100.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    cel = Trajectory(czasy, np.vstack((stan, stan)))
+
+    niski = wyznacz_celowanie(
+        cel, 0.0, (0.0, 0.0, 0.0), predkosc_pocisku=100.0, preferencja_toru="niski"
+    )
+    wysoki = wyznacz_celowanie(
+        cel, 0.0, (0.0, 0.0, 0.0), predkosc_pocisku=100.0, preferencja_toru="wysoki"
+    )
+
+    assert niski is not None and wysoki is not None
+    assert niski.wariant_toru == "niski"
+    assert wysoki.wariant_toru == "wysoki"
+    assert niski.czas_spotkania < wysoki.czas_spotkania
+
+
+def test_celowanie_uwzglednia_opcjonalny_wiatr() -> None:
+    czasy = np.array([0.0, 20.0])
+    stan = np.array([200.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    cel = Trajectory(czasy, np.vstack((stan, stan)))
+
+    bez_wiatru = wyznacz_celowanie(cel, 0.0, (0.0, 0.0, 0.0), 100.0, 20.0)
+    z_wiatrem = wyznacz_celowanie(
+        cel, 0.0, (0.0, 0.0, 0.0), 100.0, 20.0, wiatr=(10.0, 0.0, 0.0)
+    )
+
+    assert bez_wiatru is not None and z_wiatrem is not None
+    assert not np.allclose(bez_wiatru.predkosc_poczatkowa, z_wiatrem.predkosc_poczatkowa)

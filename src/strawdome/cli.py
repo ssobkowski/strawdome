@@ -142,14 +142,18 @@ def main(argv: list[str] | None = None) -> None:
             np.random.default_rng(args.seed),
             ScenarioConfig(salvo_size=(4, 7), salvo_duration=5.0, p_aim_at_zone=0.8),
         )
-        session = LiveSession.from_setup(setup, dt=args.dt, t_max=args.seconds)
         defense = DefenseLoop(
             setup,
             _load_classifier(args.model),
             radar_rng=np.random.default_rng(args.radar_seed),
             radar_config=replace(DEFAULT_RADAR, scan_period=args.scan_period),
         )
-        event_count = 0
+        session = LiveSession.from_setup(
+            setup,
+            kill_radius=defense.interceptor_config.kill_radius,
+            dt=args.dt,
+            t_max=args.seconds,
+        )
 
         def observe(world: World, snapshot: WorldSnapshot) -> None:
             seen, shots = defense.detections, len(defense.commands)
@@ -177,11 +181,10 @@ def main(argv: list[str] | None = None) -> None:
                 parser.error(str(exc))
             defense.on_scan = view.log_scan
             view.run()
-            event_count = len(session.world.timeline)
         else:
-            for frame in session.frames(speed=args.speed, on_tick=observe):
-                event_count += len(frame.events)
+            session.run(speed=args.speed, on_tick=observe)
+        defense.finish(session.world)
         print(
             f"finished at t={session.t:.2f} s: {len(defense.commands)} shots, "
-            f"{defense.detections} detections, {event_count} world events"
+            f"{defense.detections} detections, {len(session.world.timeline)} world events"
         )

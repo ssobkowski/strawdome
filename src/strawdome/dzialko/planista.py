@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from enum import StrEnum
 
 import numpy as np
 
@@ -15,12 +16,24 @@ from .kontrakty import (
     KomendaStrzalu,
     OcenaCelu,
     PrognozaCelu,
+    StatusWynikuStrzalu,
+    WynikStrzalu,
 )
+
+
+class TrybOceny(StrEnum):
+    WARTOSC = "wartosc"
+    RYZYKO = "ryzyko"
 
 
 @dataclass(frozen=True)
 class KonfiguracjaPlanisty:
-    """Parametry pocisku i ograniczenia wyszukiwania planu."""
+    """Parametry pocisku i ograniczenia wyszukiwania planu.
+
+    ``maksymalna_liczba_strzalow_na_cel`` pozostaje wyłącznie dla zgodności
+    wstecznej. Planista nie używa tej wartości jako limitu powtórzeń; wynik
+    strzału rozstrzyga, czy cel może być ponownie rozważony.
+    """
 
     predkosc_pocisku: float = 500.0
     czas_lotu_max: float = 30.0
@@ -28,7 +41,20 @@ class KonfiguracjaPlanisty:
     wagi_klas: dict[str, float] = field(default_factory=dict)
     szerokosc_wiazki: int = 64
     maksymalna_liczba_celow: int = 20
-    maksymalna_liczba_strzalow_na_cel: int = 3
+    maksymalna_liczba_strzalow_na_cel: int = field(
+        default=3,
+        metadata={"deprecated": True, "description": "Nieaktywne; zachowane dla zgodności API."},
+    )
+    tryb_oceny: TrybOceny = TrybOceny.WARTOSC
+    waga_pilnosci: float = 1.0
+    waga_wartosci: float = 1.0
+    waga_bliskosci_strefy: float = 0.25
+    waga_czasu_obrotu: float = 0.25
+    waga_czasu_lotu: float = 0.25
+    skala_pilnosci: float = 30.0
+    skala_czasu: float = 30.0
+    preferencja_toru: str = "niski"
+    wiatr: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     def __post_init__(self) -> None:
         for wartosc, nazwa in (
@@ -52,6 +78,27 @@ class KonfiguracjaPlanisty:
             raise ValueError("Nazwy klas w konfiguracji nie mogą być puste.")
         if any(not math.isfinite(waga) or waga < 0 for waga in wagi.values()):
             raise ValueError("Wagi klas muszą być skończone i nieujemne.")
+        try:
+            object.__setattr__(self, "tryb_oceny", TrybOceny(self.tryb_oceny))
+        except ValueError as blad:
+            raise ValueError("Nieznany tryb oceny planu.") from blad
+        for wartosc, nazwa in (
+            (self.waga_pilnosci, "Waga pilności"),
+            (self.waga_wartosci, "Waga wartości"),
+            (self.waga_bliskosci_strefy, "Waga bliskości strefy"),
+            (self.waga_czasu_obrotu, "Waga czasu obrotu"),
+            (self.waga_czasu_lotu, "Waga czasu lotu"),
+            (self.skala_pilnosci, "Skala pilności"),
+            (self.skala_czasu, "Skala czasu"),
+        ):
+            if not math.isfinite(wartosc) or wartosc < 0:
+                raise ValueError(f"{nazwa} musi być skończona i nieujemna.")
+        if self.skala_pilnosci <= 0 or self.skala_czasu <= 0:
+            raise ValueError("Skale czasu muszą być dodatnie.")
+        if self.preferencja_toru not in ("niski", "wysoki", "automatyczny"):
+            raise ValueError("Nieznana preferencja toru.")
+        if len(self.wiatr) != 3 or not all(math.isfinite(float(x)) for x in self.wiatr):
+            raise ValueError("Wiatr musi zawierać trzy skończone liczby.")
 
 
 @dataclass(frozen=True)
@@ -70,6 +117,11 @@ class _Kandydat:
     czas_strzalu: float
     punkt_przechwycenia: tuple[float, float, float]
     redukcja_strat: float
+    ocena: float
+    czas_do_uderzenia: float
+    czas_obrotu: float
+    czas_lotu: float
+    odleglosc_od_srodka_strefy: float | None
 
 
 @dataclass(frozen=True)
@@ -77,7 +129,7 @@ class _Wezel:
     stan: _StanPlanowania
     pozostale: tuple[int, ...]
     plan: tuple[_Kandydat, ...]
-    redukcja_strat: float
+    ocena: float
 
 
 class PlanistaObrony:
@@ -101,10 +153,11 @@ class PlanistaObrony:
             predkosc_wylotowa=self.konfiguracja.predkosc_pocisku,
             czas_lotu_max=self.konfiguracja.czas_lotu_max,
             typ=self.konfiguracja.typ_pocisku,
+            wiatr=self.konfiguracja.wiatr,
         )
         self._prognozy: dict[int, PrognozaCelu] = {}
-        self._ostrzelone: set[int] = set()
-        self._zneutralizowane: set[int] = set()
+        self._aktywne_strzaly: dict[int, int] = {}
+        self._zakonczone: set[int] = set()
         self._strzaly: dict[int, KomendaStrzalu] = {}
         self._kolejny_strzal_id = 0
         self._plan: tuple[_Kandydat, ...] = ()
@@ -134,7 +187,7 @@ class PlanistaObrony:
             poprzednia = self._prognozy.get(prognoza.cel_id)
             if poprzednia is not None and prognoza.czas_otrzymania < poprzednia.czas_otrzymania:
                 continue
-            if prognoza.cel_id not in self._zneutralizowane:
+            if prognoza.cel_id not in self._zakonczone:
                 self._prognozy[prognoza.cel_id] = prognoza
         self._przeplanuj()
         return self._decyzja
@@ -142,7 +195,27 @@ class PlanistaObrony:
     def usun_prognoze(self, cel_id: int) -> None:
         """Usuń cel, którego predyktor nie śledzi już w scenariuszu."""
         self._prognozy.pop(cel_id, None)
+        self._aktywne_strzaly.pop(cel_id, None)
+        self._zakonczone.add(cel_id)
         self._przeplanuj()
+
+    def zarejestruj_wynik(self, wynik: WynikStrzalu) -> DecyzjaPlanisty:
+        """Rozstrzygnij aktywny strzał i odśwież plan.
+
+        Trafienie kończy obsługę celu. Chybienie i anulowanie zwalniają cel,
+        który może zostać oceniony ponownie razem z pozostałymi celami.
+        """
+        aktywny = self._aktywne_strzaly.get(wynik.cel_id)
+        if aktywny is None:
+            raise ValueError(f"Brak aktywnego strzału dla celu {wynik.cel_id}.")
+        if aktywny != wynik.strzal_id:
+            raise ValueError("Wynik dotyczy innego strzału przypisanego do celu.")
+        self._aktywne_strzaly.pop(wynik.cel_id)
+        if wynik.status is StatusWynikuStrzalu.TRAFIENIE:
+            self._zakonczone.add(wynik.cel_id)
+            self._prognozy.pop(wynik.cel_id, None)
+        self._przeplanuj()
+        return self._decyzja
 
     def wykonaj_gotowe(self) -> tuple[KomendaStrzalu, ...]:
         """Oddaj strzały możliwe dokładnie w bieżącej chwili bez przesuwania zegara."""
@@ -209,6 +282,54 @@ class PlanistaObrony:
             * prognoza.prawdopodobienstwo_przechwycenia
         )
 
+    def _czas_do_uderzenia(self, prognoza: PrognozaCelu, teraz: float) -> float:
+        if prognoza.czas_do_uderzenia is not None:
+            uplynelo = max(0.0, teraz - prognoza.czas_otrzymania)
+            return max(0.0, prognoza.czas_do_uderzenia - uplynelo)
+        return max(0.0, float(prognoza.tor.t[-1]) - teraz)
+
+    def _odleglosc_od_srodka(self, prognoza: PrognozaCelu) -> float | None:
+        if prognoza.srodek_strefy is None:
+            return None
+        punkt = prognoza.tor.states[-1, :3]
+        return float(np.linalg.norm(punkt - np.asarray(prognoza.srodek_strefy)))
+
+    def _ocena_bazowa(self, prognoza: PrognozaCelu, teraz: float) -> float:
+        czas = self._czas_do_uderzenia(prognoza, teraz)
+        pilnosc = 1.0 / (1.0 + czas / self.konfiguracja.skala_pilnosci)
+        wartosc = self._redukcja_strat(prognoza)
+        if self.konfiguracja.tryb_oceny is TrybOceny.RYZYKO:
+            wartosc = (
+                prognoza.wartosc_strat
+                * prognoza.prawdopodobienstwo_zagrozenia
+                * (1.0 - prognoza.prawdopodobienstwo_przechwycenia)
+            )
+        odleglosc = self._odleglosc_od_srodka(prognoza)
+        bliskosc = 1.0
+        if odleglosc is not None and prognoza.promien_strefy is not None:
+            bliskosc = float(np.clip(1.0 - odleglosc / prognoza.promien_strefy, 0.0, 1.0))
+        return (
+            self.konfiguracja.waga_wartosci * wartosc
+            + self.konfiguracja.waga_pilnosci * pilnosc
+            + self.konfiguracja.waga_bliskosci_strefy * bliskosc
+        )
+
+    def _ocena_kandydata(
+        self,
+        prognoza: PrognozaCelu,
+        teraz: float,
+        czas_do_uderzenia: float,
+        czas_obrotu: float,
+        czas_lotu: float,
+        odleglosc: float | None,
+    ) -> float:
+        ocena = self._ocena_bazowa(prognoza, teraz)
+        return (
+            ocena
+            - self.konfiguracja.waga_czasu_obrotu * czas_obrotu / self.konfiguracja.skala_czasu
+            - self.konfiguracja.waga_czasu_lotu * czas_lotu / self.konfiguracja.skala_czasu
+        )
+
     def _stan_poczatkowy(self) -> _StanPlanowania:
         amunicja = self.dzialko.amunicja
         if self.dzialko.koniec_przeladowania is not None:
@@ -224,7 +345,7 @@ class PlanistaObrony:
     def _kandydat(self, prognoza: PrognozaCelu, stan: _StanPlanowania) -> _Kandydat | None:
         czas_strzalu = max(stan.czas, stan.gotowe_od, float(prognoza.tor.t[0]))
         celowanie: Celowanie | None = None
-        for _ in range(6):
+        for _ in range(3):
             celowanie = self._wyznacz_celowanie(prognoza, czas_strzalu)
             if celowanie is None:
                 return None
@@ -248,12 +369,27 @@ class PlanistaObrony:
             return None
         punkt = prognoza.tor.sample(np.array([celowanie.czas_spotkania]))[0, :3]
         punkt_przechwycenia = (float(punkt[0]), float(punkt[1]), float(punkt[2]))
+        czas_obrotu = max(
+            abs(math.remainder(celowanie.azymut - stan.azymut, 360.0))
+            / self.dzialko.azymut.predkosc_obrotu,
+            abs(celowanie.kat_lufy - stan.kat_lufy) / self.dzialko.kat_lufy.predkosc_obrotu,
+        )
+        czas_lotu = max(0.0, celowanie.czas_spotkania - czas_strzalu)
+        czas_do_uderzenia = self._czas_do_uderzenia(prognoza, stan.czas)
+        odleglosc = self._odleglosc_od_srodka(prognoza)
         return _Kandydat(
             prognoza=prognoza,
             celowanie=celowanie,
             czas_strzalu=czas_strzalu,
             punkt_przechwycenia=punkt_przechwycenia,
             redukcja_strat=self._redukcja_strat(prognoza),
+            ocena=self._ocena_kandydata(
+                prognoza, stan.czas, czas_do_uderzenia, czas_obrotu, czas_lotu, odleglosc
+            ),
+            czas_do_uderzenia=czas_do_uderzenia,
+            czas_obrotu=czas_obrotu,
+            czas_lotu=czas_lotu,
+            odleglosc_od_srodka_strefy=odleglosc,
         )
 
     def _wyznacz_celowanie(
@@ -279,6 +415,8 @@ class PlanistaObrony:
             self.dzialko.pozycja,
             self.model_pocisku.predkosc_wylotowa,
             self.model_pocisku.czas_lotu_max,
+            self.konfiguracja.preferencja_toru,
+            getattr(self.model_pocisku, "wiatr", (0.0, 0.0, 0.0)),
         )
 
     def _stan_po_strzale(self, stan: _StanPlanowania, kandydat: _Kandydat) -> _StanPlanowania:
@@ -302,7 +440,7 @@ class PlanistaObrony:
         identyfikatory = tuple(
             sorted(
                 prognozy,
-                key=lambda cel_id: self._redukcja_strat(prognozy[cel_id]),
+                key=lambda cel_id: self._ocena_bazowa(prognozy[cel_id], self.dzialko.czas),
                 reverse=True,
             )[: self.konfiguracja.maksymalna_liczba_celow]
         )
@@ -322,23 +460,22 @@ class PlanistaObrony:
                         stan=self._stan_po_strzale(wezel.stan, kandydat),
                         pozostale=pozostale,
                         plan=(*wezel.plan, kandydat),
-                        redukcja_strat=wezel.redukcja_strat + kandydat.redukcja_strat,
+                        ocena=wezel.ocena + kandydat.ocena / (1.0 + len(wezel.plan)),
                     )
                     rozszerzone.append(nowy)
-                    klucz_nowego = (nowy.redukcja_strat, -nowy.stan.czas)
-                    klucz_najlepszego = (najlepszy.redukcja_strat, -najlepszy.stan.czas)
+                    klucz_nowego = (nowy.ocena, -nowy.stan.czas)
+                    klucz_najlepszego = (najlepszy.ocena, -najlepszy.stan.czas)
                     if klucz_nowego > klucz_najlepszego:
                         najlepszy = nowy
             if not rozszerzone:
                 break
 
             def potencjal(wezel: _Wezel) -> tuple[float, float, float]:
-                pozostaly_zysk = sum(
-                    self._redukcja_strat(prognozy[cel_id]) for cel_id in wezel.pozostale
-                )
+                pozostaly_zysk = sum(self._ocena_bazowa(prognozy[cel_id], wezel.stan.czas)
+                                     for cel_id in wezel.pozostale)
                 return (
-                    wezel.redukcja_strat + pozostaly_zysk,
-                    wezel.redukcja_strat,
+                    wezel.ocena + pozostaly_zysk,
+                    wezel.ocena,
                     -wezel.stan.czas,
                 )
 
@@ -350,7 +487,7 @@ class PlanistaObrony:
         teraz = self.dzialko.czas
         aktywne: dict[int, PrognozaCelu] = {}
         for cel_id, prognoza in self._prognozy.items():
-            if cel_id in self._zneutralizowane or cel_id in self._ostrzelone:
+            if cel_id in self._zakonczone or cel_id in self._aktywne_strzaly:
                 continue
             if prognoza.strefa is None or self._redukcja_strat(prognoza) <= 0:
                 continue
@@ -374,10 +511,10 @@ class PlanistaObrony:
         for cel_id, prognoza in sorted(self._prognozy.items()):
             kandydat = plan_po_id.get(cel_id)
             powod: str | None = None
-            if cel_id in self._zneutralizowane:
+            if cel_id in self._zakonczone:
                 powod = "cel zneutralizowany"
-            elif cel_id in self._ostrzelone:
-                powod = "cel już ostrzelony"
+            elif cel_id in self._aktywne_strzaly:
+                powod = "cel ma aktywny pocisk"
             elif prognoza.strefa is None:
                 powod = "prognozowane uderzenie poza chronioną strefą"
             elif float(prognoza.tor.t[-1]) <= teraz:
@@ -396,6 +533,11 @@ class PlanistaObrony:
                         None if kandydat is None else kandydat.celowanie.czas_spotkania
                     ),
                     powod_odrzucenia=powod,
+                    ocena=0.0 if kandydat is None else kandydat.ocena,
+                    czas_do_uderzenia=self._czas_do_uderzenia(prognoza, teraz),
+                    czas_obrotu=None if kandydat is None else kandydat.czas_obrotu,
+                    czas_lotu_pocisku=None if kandydat is None else kandydat.czas_lotu,
+                    odleglosc_od_srodka_strefy=self._odleglosc_od_srodka(prognoza),
                 )
             )
         self._decyzja = DecyzjaPlanisty(
@@ -412,7 +554,7 @@ class PlanistaObrony:
             return None
         komenda = self._utworz_komende(kandydat)
         self._strzaly[komenda.strzal_id] = komenda
-        self._ostrzelone.add(komenda.cel_id)
+        self._aktywne_strzaly[komenda.cel_id] = komenda.strzal_id
         self.dzialko.anuluj_cel()
         self._przeplanuj()
         return komenda
@@ -443,4 +585,8 @@ class PlanistaObrony:
             typ_pocisku=self.model_pocisku.typ,
             przewidywany_czas_przechwycenia=kandydat.celowanie.czas_spotkania,
             przewidywany_punkt_przechwycenia=kandydat.punkt_przechwycenia,
+            czas_lotu_pocisku=kandydat.czas_lotu,
+            wariant_toru=kandydat.celowanie.wariant_toru,
+            czas_otrzymania_prognozy=kandydat.prognoza.czas_otrzymania,
+            przewidywany_blad_przechwycenia=kandydat.celowanie.blad_przechwycenia,
         )

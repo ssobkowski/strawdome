@@ -58,6 +58,9 @@ class PrognozaCelu:
     prawdopodobienstwo_zagrozenia: float = 1.0
     prawdopodobienstwo_przechwycenia: float = 1.0
     prawdopodobienstwa_klas: dict[str, float] = field(default_factory=dict)
+    czas_do_uderzenia: float | None = None
+    srodek_strefy: Wektor3D | None = None
+    promien_strefy: float | None = None
 
     def __post_init__(self) -> None:
         _identyfikator(self.cel_id, "Identyfikator celu")
@@ -87,6 +90,16 @@ class PrognozaCelu:
             self.prawdopodobienstwo_przechwycenia,
             "Prawdopodobieństwo przechwycenia",
         )
+        if self.czas_do_uderzenia is not None and (
+            not math.isfinite(self.czas_do_uderzenia) or self.czas_do_uderzenia < 0
+        ):
+            raise ValueError("Czas do uderzenia musi być skończony i nieujemny.")
+        if self.srodek_strefy is not None:
+            object.__setattr__(self, "srodek_strefy", _wektor_3d(self.srodek_strefy, "Środek strefy"))
+        if self.promien_strefy is not None and (
+            not math.isfinite(self.promien_strefy) or self.promien_strefy <= 0
+        ):
+            raise ValueError("Promień strefy musi być skończony i dodatni.")
         rozklad = dict(self.prawdopodobienstwa_klas)
         object.__setattr__(self, "prawdopodobienstwa_klas", rozklad)
         for klasa, prawdopodobienstwo in rozklad.items():
@@ -109,6 +122,9 @@ class PrognozaCelu:
         prawdopodobienstwo_zagrozenia: float = 1.0,
         prawdopodobienstwo_przechwycenia: float = 1.0,
         prawdopodobienstwa_klas: dict[str, float] | None = None,
+        czas_do_uderzenia: float | None = None,
+        srodek_strefy: Wektor3D | None = None,
+        promien_strefy: float | None = None,
     ) -> PrognozaCelu:
         """Dodaj identyfikator i ocenę ryzyka do wyniku istniejącego predyktora."""
         return cls(
@@ -121,6 +137,9 @@ class PrognozaCelu:
             prawdopodobienstwo_zagrozenia=prawdopodobienstwo_zagrozenia,
             prawdopodobienstwo_przechwycenia=prawdopodobienstwo_przechwycenia,
             prawdopodobienstwa_klas=dict(prawdopodobienstwa_klas or {}),
+            czas_do_uderzenia=czas_do_uderzenia,
+            srodek_strefy=srodek_strefy,
+            promien_strefy=promien_strefy,
         )
 
 
@@ -136,6 +155,11 @@ class OcenaCelu:
     planowany_czas_strzalu: float | None
     planowany_czas_przechwycenia: float | None
     powod_odrzucenia: str | None = None
+    ocena: float = 0.0
+    czas_do_uderzenia: float | None = None
+    czas_obrotu: float | None = None
+    czas_lotu_pocisku: float | None = None
+    odleglosc_od_srodka_strefy: float | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +188,10 @@ class KomendaStrzalu:
     typ_pocisku: str
     przewidywany_czas_przechwycenia: float
     przewidywany_punkt_przechwycenia: Wektor3D
+    czas_lotu_pocisku: float | None = None
+    wariant_toru: str = "niski"
+    czas_otrzymania_prognozy: float | None = None
+    przewidywany_blad_przechwycenia: float | None = None
 
     def __post_init__(self) -> None:
         _identyfikator(self.strzal_id, "Identyfikator strzału")
@@ -192,6 +220,21 @@ class KomendaStrzalu:
             or self.przewidywany_czas_przechwycenia < self.czas
         ):
             raise ValueError("Przewidywany czas przechwycenia nie może poprzedzać strzału.")
+        if self.czas_lotu_pocisku is not None and (
+            not math.isfinite(self.czas_lotu_pocisku) or self.czas_lotu_pocisku < 0
+        ):
+            raise ValueError("Czas lotu pocisku musi być skończony i nieujemny.")
+        if self.czas_otrzymania_prognozy is not None and not math.isfinite(
+            self.czas_otrzymania_prognozy
+        ):
+            raise ValueError("Czas otrzymania prognozy musi być skończony.")
+        if self.przewidywany_blad_przechwycenia is not None and (
+            not math.isfinite(self.przewidywany_blad_przechwycenia)
+            or self.przewidywany_blad_przechwycenia < 0
+        ):
+            raise ValueError("Przewidywany błąd przechwycenia musi być skończony i nieujemny.")
+        if self.wariant_toru not in ("niski", "wysoki"):
+            raise ValueError("Wariant toru musi być równy 'niski' albo 'wysoki'.")
         object.__setattr__(
             self,
             "przewidywany_punkt_przechwycenia",

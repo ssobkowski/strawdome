@@ -1,6 +1,13 @@
 """Model działka, celowania i lotu pocisku."""
 
-from .balistyka import ModelPocisku, ModelPociskuZSolverem, UproszczonyModelPocisku
+from .balistyka import (
+    DiagnostykaSolvera,
+    KonfiguracjaMortara,
+    ModelMortarPocisku,
+    ModelPocisku,
+    ModelPociskuZSolverem,
+    UproszczonyModelPocisku,
+)
 from .celowanie import Celowanie, wyznacz_celowanie
 from .dzialko import Dzialko, StanDzialka, StatusDzialka, Strzal
 from .kontrakty import (
@@ -12,7 +19,7 @@ from .kontrakty import (
     WynikStrzalu,
 )
 from .model_obrotu import ModelObrotu
-from .planista import KonfiguracjaPlanisty, PlanistaObrony
+from .planista import KonfiguracjaPlanisty, PlanistaObrony, TrybOceny
 from .sterownik import (
     AktualizacjaDzialka,
     AktualizacjaPrognoz,
@@ -31,17 +38,20 @@ __all__ = [
     "AktualizacjaPrognoz",
     "Celowanie",
     "DecyzjaPlanisty",
+    "DiagnostykaSolvera",
     "Dzialko",
     "KomendaStrzalu",
+    "KonfiguracjaMortara",
     "KonfiguracjaPlanisty",
+    "ModelMortarPocisku",
     "ModelObrotu",
     "ModelPocisku",
     "ModelPociskuZSolverem",
     "OcenaCelu",
     "ParametryPocisku",
     "PlanistaObrony",
+    "TrybOceny",
     "PrognozaCelu",
-    "PrzebiegObrony",
     "StanDzialka",
     "StatusDzialka",
     "StatusWynikuStrzalu",

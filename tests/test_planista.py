@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -19,6 +20,7 @@ def nieruchomy_cel(
     punkt: tuple[float, float, float],
     strata: float,
     klasa: str = "rocket_short",
+    czas_do_uderzenia: float | None = None,
 ) -> PrognozaCelu:
     czasy = np.array([0.0, 20.0])
     stan = np.array([*punkt, 0.0, 0.0, 0.0])
@@ -30,6 +32,7 @@ def nieruchomy_cel(
         czas_otrzymania=0.0,
         strefa="city",
         wartosc_strat=strata,
+        czas_do_uderzenia=czas_do_uderzenia,
     )
 
 
@@ -124,6 +127,58 @@ def test_planista_wazy_ryzyko_pelnym_rozkladem_klas() -> None:
     assert decyzja.kolejnosc_celow == (2, 1)
 
 
+def test_planista_uwzglednia_czas_do_uderzenia() -> None:
+    planista = PlanistaObrony(
+        Dzialko(), KonfiguracjaPlanisty(predkosc_pocisku=100.0, czas_lotu_max=10.0)
+    )
+    decyzja = planista.aktualizuj_prognozy(
+        [
+            nieruchomy_cel(1, (100.0, 0.0, 100.0), 1.0, czas_do_uderzenia=100.0),
+            nieruchomy_cel(2, (100.0, 0.0, 100.0), 1.0, czas_do_uderzenia=2.0),
+        ]
+    )
+
+    assert decyzja.wybrany_cel_id == 2
+
+
+def test_planista_w_trybie_ryzyka_preferuje_duze_ryzyko_nieprzechwycenia() -> None:
+    planista = PlanistaObrony(
+        Dzialko(),
+        KonfiguracjaPlanisty(
+            predkosc_pocisku=100.0,
+            czas_lotu_max=10.0,
+            tryb_oceny="ryzyko",
+            waga_pilnosci=0.0,
+            waga_bliskosci_strefy=0.0,
+            waga_czasu_obrotu=0.0,
+            waga_czasu_lotu=0.0,
+        ),
+    )
+    punkt = (100.0, 0.0, 100.0)
+    duze_ryzyko = PrognozaCelu(
+        cel_id=1,
+        klasa="rocket_short",
+        tor=nieruchomy_cel(1, punkt, 1.0).tor,
+        czas_otrzymania=0.0,
+        strefa="city",
+        wartosc_strat=10.0,
+        prawdopodobienstwo_przechwycenia=0.1,
+    )
+    male_ryzyko = PrognozaCelu(
+        cel_id=2,
+        klasa="rocket_short",
+        tor=nieruchomy_cel(2, punkt, 1.0).tor,
+        czas_otrzymania=0.0,
+        strefa="city",
+        wartosc_strat=10.0,
+        prawdopodobienstwo_przechwycenia=0.9,
+    )
+
+    decyzja = planista.aktualizuj_prognozy([male_ryzyko, duze_ryzyko])
+
+    assert decyzja.wybrany_cel_id == 1
+
+
 def test_decyzja_planisty_ma_aktualny_czas_bez_dostepnego_planu() -> None:
     planista = PlanistaObrony(Dzialko())
 
@@ -148,3 +203,17 @@ def test_planista_wykonuje_natychmiast_strzal_gdy_lufa_jest_juz_ustawiona() -> N
 
     assert komenda.czas == pytest.approx(dzialko.czas)
     assert komenda.cel_id == 7
+
+def test_planista_przyjmuje_nowa_prognoze_po_wygasnieciu_poprzedniej() -> None:
+    planista = PlanistaObrony(Dzialko())
+    planista.krok(1.0)
+    cel = nieruchomy_cel(7, (0.0, 100.0, 100.0), 5.0)
+    wygasla = replace(cel, tor=Trajectory(np.array([0.0, 0.5]), cel.tor.states))
+
+    decyzja = planista.aktualizuj_prognozy([wygasla])
+    assert decyzja.wybrany_cel_id is None
+    assert decyzja.oceny[0].powod_odrzucenia == "prognoza wygasła"
+
+    aktualna = replace(cel, czas_otrzymania=1.0)
+    decyzja = planista.aktualizuj_prognozy([aktualna])
+    assert decyzja.wybrany_cel_id == cel.cel_id

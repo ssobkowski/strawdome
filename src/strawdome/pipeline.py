@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 from sklearn.ensemble import RandomForestClassifier
@@ -11,9 +11,14 @@ from strawdome.classification.classifier import classify
 from strawdome.dzialko import (
     Dzialko,
     KomendaStrzalu,
+    KonfiguracjaMortara,
     KonfiguracjaPlanisty,
+    ModelMortarPocisku,
     PlanistaObrony,
+    PrognozaCelu,
+    StatusWynikuStrzalu,
     SterownikDzialka,
+    WynikStrzalu,
 )
 from strawdome.prediction.ekf import EkfConfig, EkfEstimate, motion_for_kind, track_ekf
 from strawdome.prediction.predictor import Prediction, predict
@@ -151,6 +156,72 @@ def _live_tracks(
     return tracks
 
 
+def _uzupelnij_dane_stref(
+    scenario: Scenario | ScenarioSetup, prognozy: tuple[PrognozaCelu, ...], czas: float
+) -> tuple[PrognozaCelu, ...]:
+    """Dodaj działku geometrię stref i pozostały czas do uderzenia."""
+    strefy = {z.name: z for z in scenario.config.zones}
+    wynik: list[PrognozaCelu] = []
+    for prognoza in prognozy:
+        strefa = strefy.get(prognoza.strefa or "")
+        pozostaly_czas = max(0.0, float(prognoza.tor.t[-1]) - czas)
+        wynik.append(
+            replace(
+                prognoza,
+                czas_do_uderzenia=pozostaly_czas,
+                srodek_strefy=(
+                    None
+                    if strefa is None
+                    else (float(strefa.center[0]), float(strefa.center[1]), 0.0)
+                ),
+                promien_strefy=None if strefa is None else float(strefa.radius),
+            )
+        )
+    return tuple(wynik)
+
+
+def _obsluz_wynik_pocisku(
+    event: HitEvent,
+    *,
+    processed_events: set[int],
+    shot_to_target: dict[int, int],
+    engaged: set[int],
+    removed: set[int],
+    controller: SterownikDzialka,
+) -> None:
+    """Przekaż pojedynczy wynik i zwolnij cel dopiero po chybieniu.
+
+    ``HitEvent.target_id`` oznacza obiekt faktycznie trafiony, dlatego stan
+    planisty i zbiór ``engaged`` są wiązane z pierwotnym ``cel_id`` komendy.
+    Powtórzone, nieznane i spóźnione zdarzenia dla usuniętych celów są pomijane.
+    """
+    if event.shot_id in processed_events:
+        return
+    processed_events.add(event.shot_id)
+    assigned_target = shot_to_target.pop(event.shot_id, None)
+    if assigned_target is None:
+        return
+    if assigned_target in removed:
+        engaged.discard(assigned_target)
+        return
+
+    controller.zarejestruj_wynik(
+        WynikStrzalu(
+            strzal_id=event.shot_id,
+            cel_id=assigned_target,
+            czas=event.time,
+            status=(
+                StatusWynikuStrzalu.TRAFIENIE
+                if event.hit
+                else StatusWynikuStrzalu.CHYBIENIE
+            ),
+            punkt=tuple(float(x) for x in event.point),
+        )
+    )
+    if not event.hit:
+        engaged.discard(assigned_target)
+
+
 class DefenseLoop:
     def __init__(
         self,
@@ -193,6 +264,17 @@ class DefenseLoop:
                     czas_lotu_max=self.interceptor_config.t_max,
                     wagi_klas=dict(DEFAULT_CLASS_WEIGHTS),
                 ),
+                model_pocisku=ModelMortarPocisku(
+                    predkosc_wylotowa=MUZZLE_SPEED,
+                    konfiguracja=KonfiguracjaMortara(
+                        masa=self.interceptor_config.mass,
+                        srednica=self.interceptor_config.diameter,
+                        cd=self.interceptor_config.cd,
+                        promien_przechwycenia=self.interceptor_config.kill_radius,
+                        czas_lotu_max=self.interceptor_config.t_max,
+                        wiatr=tuple(float(w) for w in setup.wind),
+                    ),
+                ),
             ),
         )
         self.adapter_config = KonfiguracjaAdapteraPredykcji(
@@ -203,6 +285,9 @@ class DefenseLoop:
         self.detections = 0
         self._live: dict[int, _LiveTrack] = {}
         self._engaged: set[int] = set()
+        self._shot_to_target: dict[int, int] = {}
+        self._processed_events: set[int] = set()
+        self._result_cursor = 0
         self._removed: set[int] = set()
         self._radar = LiveRadar(self.radar_config, self.radar_rng)
         self._next_predict = 0.0
@@ -210,6 +295,7 @@ class DefenseLoop:
     def __call__(self, world: World, snapshot: WorldSnapshot) -> None:
         from strawdome.pipeline_adapter import przygotuj_pakiet_prognoz
 
+        self._register_results(world)
         scan = self._radar.update(snapshot)
         if scan is None:
             return
@@ -232,7 +318,8 @@ class DefenseLoop:
             )
             packet = przygotuj_pakiet_prognoz(self.setup, tracks, konfiguracja=self.adapter_config)
             if packet.prognozy:
-                self.controller.opublikuj_prognozy(world.t, packet.prognozy)
+                prognozy = _uzupelnij_dane_stref(self.setup, packet.prognozy, world.t)
+                self.controller.opublikuj_prognozy(world.t, prognozy)
             self._next_predict += self.predict_period
 
         # objects that are down are no longer targets
@@ -243,10 +330,28 @@ class DefenseLoop:
 
         self.fire(world)
 
+    def finish(self, world: World) -> None:
+        """Process results from the final step and drain queued commands."""
+        self._register_results(world)
+        self.fire(world)
+
+    def _register_results(self, world: World) -> None:
+        for event in world.events[self._result_cursor :]:
+            _obsluz_wynik_pocisku(
+                event,
+                processed_events=self._processed_events,
+                shot_to_target=self._shot_to_target,
+                engaged=self._engaged,
+                removed=self._removed,
+                controller=self.controller,
+            )
+            self._result_cursor += 1
+
     def fire(self, world: World) -> None:
         for cmd in self.controller.krok_do(world.t):
             self.commands.append(cmd)
             self._engaged.add(cmd.cel_id)
+            self._shot_to_target[cmd.strzal_id] = cmd.cel_id
             body = world.spawn_interceptor(
                 shot_id=cmd.strzal_id,
                 target_id=cmd.cel_id,
@@ -289,7 +394,7 @@ def run_simulation(
         defense(world, world.snapshot())
         world.step(dt)
 
-    defense.fire(world)
+    defense.finish(world)
     return SimulationResult(
         scenario=scenario,
         world=world,
