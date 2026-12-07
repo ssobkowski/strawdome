@@ -20,7 +20,7 @@ from strawdome.dzialko import (
     SterownikDzialka,
     WynikStrzalu,
 )
-from strawdome.prediction.ekf import EkfConfig, EkfEstimate, motion_for_kind, track_ekf
+from strawdome.prediction.ekf import EkfConfig, EkfEstimate, ekf_config_for_kind, track_ekf
 from strawdome.prediction.predictor import Prediction, predict
 from strawdome.radar import LiveRadar, Measurement, RadarConfig, RadarScan, scan_scenario
 from strawdome.scenario import Scenario, ScenarioSetup
@@ -76,11 +76,13 @@ def classify_track(
     return classify(model, selected)
 
 
-def _ekf_config(kind: str, scenario: Scenario, radar_config: RadarConfig) -> EkfConfig:
-    return EkfConfig(
-        motion=motion_for_kind(kind),
+def _ekf_config(
+    kind: str, scenario: Scenario | ScenarioSetup, radar_config: RadarConfig
+) -> EkfConfig:
+    return ekf_config_for_kind(
+        kind,
         position_std=radar_config.position_std,
-        wind=tuple(float(w) for w in scenario.wind),
+        wind=(float(scenario.wind[0]), float(scenario.wind[1]), float(scenario.wind[2])),
     )
 
 
