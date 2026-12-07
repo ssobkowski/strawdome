@@ -180,6 +180,7 @@ def main(argv: list[str] | None = None) -> None:
             except ImportError as exc:
                 parser.error(str(exc))
             defense.on_scan = view.log_scan
+            defense.on_predict = view.log_predictions
             view.run()
         else:
             session.run(speed=args.speed, on_tick=observe)

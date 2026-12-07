@@ -236,6 +236,7 @@ class DefenseLoop:
         predict_period: float = 1.0,
         classify_window: float = 10.0,
         on_scan: Callable[[RadarScan], None] | None = None,
+        on_predict: Callable[[float, dict[int, Track]], None] | None = None,
     ) -> None:
         # DO NOT HOIST THIS IMPORT to module level: pipeline_adapter imports Track
         # from this module
@@ -249,6 +250,7 @@ class DefenseLoop:
         self.predict_period = predict_period
         self.classify_window = classify_window
         self.on_scan = on_scan
+        self.on_predict = on_predict
 
         gun = Dzialko(
             pojemnosc_magazynka=4,
@@ -318,6 +320,8 @@ class DefenseLoop:
                 self._engaged,
                 self.classify_window,
             )
+            if self.on_predict is not None:
+                self.on_predict(world.t, tracks)
             packet = przygotuj_pakiet_prognoz(self.setup, tracks, konfiguracja=self.adapter_config)
             if packet.prognozy:
                 prognozy = _uzupelnij_dane_stref(self.setup, packet.prognozy, world.t)
