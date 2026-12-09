@@ -6,7 +6,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from strawdome.prediction.ekf import EkfConfig, motion_for_kind, track_ekf
+from strawdome.prediction.ekf import ekf_config_for_kind, track_ekf
 from strawdome.prediction.predictor import predict
 from strawdome.radar import measure_trajectory, track_trajectory
 from strawdome.scenario import DEFAULT_ZONES
@@ -32,7 +32,9 @@ def main() -> None:
     wind = np.array([*args.wind, 0.0])
     trajectory = make_threat(args.kind, rng, aim_point=aim, launch_time=5.0, wind=wind).fly()
     if args.filter == "ekf":
-        config = EkfConfig(motion=motion_for_kind(args.kind), wind=tuple(wind))
+        config = ekf_config_for_kind(
+            args.kind, wind=(float(wind[0]), float(wind[1]), float(wind[2]))
+        )
         estimates = list(track_ekf(measure_trajectory(trajectory, rng), config))
     else:
         estimates = list(track_trajectory(trajectory, rng))

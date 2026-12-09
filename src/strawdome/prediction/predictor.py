@@ -20,11 +20,11 @@ class PredictorConfig:
     cruise_horizon: float = 1_800.0
     max_dive_distance: float = 3_000.0
     dive_distance: float = 1_500.0
-    cruise_window: float = 90.0
-    fast_cruise_window: float = 45.0
+    cruise_window: float = 75.0
+    fast_cruise_window: float = 40.0
     fast_cruise_speed: float = 150.0
-    dive_confirm: float = 2.0
-    dive_imminent: float = 3.0
+    dive_confirm: float = 1.5
+    dive_imminent: float = 2.5
 
 
 @dataclass(frozen=True)

@@ -10,8 +10,10 @@ import pytest
 from strawdome.dzialko import (
     Dzialko,
     PrognozaCelu,
+    StatusWynikuStrzalu,
     SterownikDzialka,
     UproszczonyModelPocisku,
+    WynikStrzalu,
 )
 from strawdome.physics import Trajectory
 
@@ -101,3 +103,29 @@ def test_komendy_maja_unikalne_id_i_rosnacy_czas() -> None:
     pierwsza = s.krok_do(4.0)[0]
     assert pierwsza.strzal_id == 0
     assert s.krok_do(8.0) == ()
+
+
+def test_chybienie_odblokowuje_cel_do_ponownej_oceny() -> None:
+    s = sterownik()
+    s.przetworz_prognozy(0.0, [prognoza(9)])
+    pierwsza = s.krok_do(4.0)[0]
+
+    s.zarejestruj_wynik(
+        WynikStrzalu(pierwsza.strzal_id, pierwsza.cel_id, 8.0, StatusWynikuStrzalu.CHYBIENIE)
+    )
+    druga = s.pobierz_komendy()[0]
+    assert druga.cel_id == 9
+    assert druga.strzal_id == 1
+    assert s.krok_do(12.0) == ()
+
+
+def test_trafienie_konczy_cel_i_nie_planowanej_kolejnej_komendy() -> None:
+    s = sterownik()
+    s.przetworz_prognozy(0.0, [prognoza(10)])
+    pierwsza = s.krok_do(4.0)[0]
+
+    s.zarejestruj_wynik(
+        WynikStrzalu(pierwsza.strzal_id, pierwsza.cel_id, 8.0, StatusWynikuStrzalu.TRAFIENIE)
+    )
+    assert s.decyzja.wybrany_cel_id is None
+    assert s.krok_do(20.0) == ()

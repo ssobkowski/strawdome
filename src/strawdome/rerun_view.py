@@ -4,7 +4,7 @@ import math
 import zlib
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -13,6 +13,9 @@ from strawdome.radar import RadarScan
 from strawdome.runtime import LiveSession, Observer
 from strawdome.scenario import ProtectedZone
 from strawdome.world import Body, EventKind, WorldEvent, WorldSnapshot
+
+if TYPE_CHECKING:
+    from strawdome.pipeline import Track
 
 KM = 1e-3
 
@@ -30,17 +33,27 @@ MISS_COLOR = (141, 153, 168, 255)
 IMPACT_COLOR = (255, 91, 91, 255)
 EXPIRED_COLOR = (170, 170, 170, 255)
 ZONE_COLOR = (98, 195, 112, 255)
-BUILDING_COLOR = (128, 132, 140, 255)
+BUILDING_COLOR = (90, 94, 104, 255)
 BUILDING_COLOR_SPREAD = 22
 TRAIL_WIDTH_PX = 1.5
 THREAT_HEAD_PX = 5.0
 INTERCEPTOR_HEAD_PX = 4.0
 EVENT_MARKER_PX = 8.0
-WIND_COLOR = (226, 226, 232, 255)
-WIND_RING_COLOR = (150, 154, 162, 255)
+WIND_COLOR = (150, 158, 172, 255)
+WIND_RING_COLOR = (120, 126, 138, 255)
 FADE_SECONDS = 5.0
-DETECTION_COLOR = (255, 255, 255, 200)
+DETECTION_COLOR = (20, 110, 200, 220)
 DETECTION_PX = 2.5
+PREDICTION_ALPHA = 80
+PREDICTION_WIDTH_PX = 1.0
+PREDICTED_IMPACT_COLOR = (236, 64, 196, 255)
+PREDICTED_IMPACT_RADIUS_KM = 0.05
+PREDICTED_IMPACT_WIDTH_PX = 2.0
+RESIDUAL_COLOR = (20, 110, 200, 120)
+RESIDUAL_WIDTH_PX = 1.0
+ERROR_RADAR_COLOR = (235, 140, 52, 255)
+ERROR_EKF_COLOR = (120, 220, 140, 255)
+ERROR_LINE_WIDTH = 2.0
 
 
 def _as_km(point: Vec | np.ndarray) -> np.ndarray:
@@ -49,6 +62,34 @@ def _as_km(point: Vec | np.ndarray) -> np.ndarray:
 
 def _speed(state: Vec) -> float:
     return float(np.linalg.norm(state[3:6]))
+
+
+def _dashed(path: np.ndarray, dash_km: float = 0.25, gap_km: float = 0.15) -> list[np.ndarray]:
+    """Split a polyline into runs of equal arc length: Rerun line strips have no dash style.
+
+    Chunking by point count instead would give dashes of uneven length wherever the
+    samples are spaced unevenly along the path (e.g. a faster/slower stretch of flight).
+    """
+    if len(path) < 2:
+        return [path] if len(path) else []
+    step = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(step)])
+    total = cum[-1]
+    if total <= 0.0:
+        return [path]
+
+    def point_at(s: float) -> np.ndarray:
+        s = min(max(s, 0.0), total)
+        return np.array([np.interp(s, cum, path[:, axis]) for axis in range(path.shape[1])])
+
+    segments: list[np.ndarray] = []
+    s = 0.0
+    while s < total:
+        end = min(s + dash_km, total)
+        inner = path[(cum > s) & (cum < end)]
+        segments.append(np.vstack([point_at(s), inner, point_at(end)]))
+        s = end + gap_km
+    return segments
 
 
 def _wind_arrow_strips(
@@ -65,6 +106,15 @@ def _wind_arrow_strips(
         np.array([barb + perp * 0.18 * radius, tip]),
         np.array([barb - perp * 0.18 * radius, tip]),
     ]
+
+
+def _reticle_strips(center: np.ndarray, radius: float, samples: int = 33) -> list[np.ndarray]:
+    """Ring + crosshair at a point, so a predicted impact doesn't read as a live body."""
+    theta = np.linspace(0.0, 2.0 * math.pi, samples)
+    ring = center + radius * np.column_stack([np.cos(theta), np.sin(theta), np.zeros_like(theta)])
+    cross_x = center + radius * np.array([[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    cross_y = center + radius * np.array([[0.0, -1.0, 0.0], [0.0, 1.0, 0.0]])
+    return [ring, cross_x, cross_y]
 
 
 def _zone_seed(name: str) -> int:
@@ -87,7 +137,7 @@ def _building_layout(zone: ProtectedZone) -> tuple[np.ndarray, np.ndarray, np.nd
         for iy in range(span):
             x = -radius_m + (ix + 0.5) * cell + float(rng.uniform(-0.28, 0.28)) * cell
             y = -radius_m + (iy + 0.5) * cell + float(rng.uniform(-0.28, 0.28)) * cell
-            if math.hypot(x, y) > limit or rng.random() < 0.12:
+            if math.hypot(x, y) > limit or rng.random() < 0.22:
                 continue
 
             width = cell * float(rng.uniform(0.35, 0.78))
@@ -100,12 +150,18 @@ def _building_layout(zone: ProtectedZone) -> tuple[np.ndarray, np.ndarray, np.nd
             centers_km.append(np.array([zone.center[0] + x, zone.center[1] + y, 0.5 * height]) * KM)
             half_sizes_km.append(np.array([0.5 * width, 0.5 * depth, 0.5 * height]) * KM)
             shade = base + rng.uniform(-0.5, 1.0) * BUILDING_COLOR_SPREAD
-            colors.append(np.append(np.clip(shade, 0.0, 255.0), 255.0))
+            colors.append(np.append(np.clip(shade, 0.0, 255.0), 50.0))
 
     if not centers_km:
         empty = np.zeros((0, 3))
-        return empty, empty, np.zeros((0, 4))
-    return np.asarray(centers_km), np.asarray(half_sizes_km), np.asarray(colors)
+        return empty, empty, np.zeros((0, 4), dtype=np.uint8)
+    # Rerun reads a float color array as normalized 0..1, not 0..255: cast to uint8
+    # or the alpha channel (255.0) wraps to ~1/255, making every building near-invisible.
+    return (
+        np.asarray(centers_km),
+        np.asarray(half_sizes_km),
+        np.asarray(colors, dtype=np.uint8),
+    )
 
 
 def _circle(radius: float, center: tuple[float, float], samples: int = 121) -> np.ndarray:
@@ -162,6 +218,11 @@ class RerunView:
         self._seen_events: set[tuple[object, ...]] = set()
         self._last_event = "waiting for the first frame"
         self._score = {"shots": 0, "hits": 0, "zone_impacts": 0}
+        # (scan time, detected position [m]) for each ring still expanding.
+        # target id -> (time, true position [m]) at its latest radar detection.
+        self._truth_at_detection: dict[int, tuple[float, np.ndarray]] = {}
+        # target id -> latest predicted impact point [m], for the miss-distance plot.
+        self._predicted_impacts: dict[int, np.ndarray] = {}
 
         blueprint = self._make_blueprint(zones)
         rr.init(app_id, spawn=spawn and save_path is None, default_blueprint=blueprint)
@@ -170,6 +231,12 @@ class RerunView:
         rr.send_blueprint(blueprint)
         rr.log("world", rr.ViewCoordinates.RIGHT_HAND_Z_UP, static=True)
         self._log_setup(zones)
+        for source, color in (("radar", ERROR_RADAR_COLOR), ("EKF", ERROR_EKF_COLOR)):
+            rr.log(
+                f"predictions/error_m/{source}",
+                rr.SeriesLines(colors=[color], names=[source], widths=[ERROR_LINE_WIDTH]),
+                static=True,
+            )
 
     # ---------------------------------------------------------------- blueprint
     def _make_blueprint(self, zones: Sequence[ProtectedZone]) -> Any:
@@ -186,8 +253,15 @@ class RerunView:
                 ),
                 rrb.Horizontal(
                     rrb.TextLogView(origin="events", name="events"),
-                    rrb.TimeSeriesView(origin="metrics", name="counts"),
-                    column_shares=[3.0, 2.0],
+                    rrb.Tabs(
+                        rrb.TimeSeriesView(origin="predictions/error_m", name="radar vs EKF [m]"),
+                        rrb.TimeSeriesView(
+                            origin="predictions/time_to_impact_s", name="time to impact [s]"
+                        ),
+                        rrb.TimeSeriesView(origin="metrics", name="counts"),
+                        active_tab=0,
+                    ),
+                    column_shares=[1.0, 1.0],
                 ),
                 row_shares=[4.0, 1.0],
             ),
@@ -314,6 +388,83 @@ class RerunView:
             ),
         )
 
+        # The scan is taken before the world steps, so the bodies still sit at scan.t.
+        residuals: list[np.ndarray] = []
+        errors: list[float] = []
+        for detection in scan.detections:
+            body = self.session.world.threats.get(detection.target_id)
+            if body is None or body.state is None:
+                continue
+            truth = np.asarray(body.state[:3], dtype=float)
+            measured = np.asarray(detection.measurement.position, dtype=float)
+            residuals.append(np.array([truth, measured]) * KM)
+            errors.append(float(np.linalg.norm(measured - truth)))
+            self._truth_at_detection[detection.target_id] = (scan.t, truth)
+        if errors:
+            rr.log("predictions/error_m/radar", rr.Scalars([float(np.mean(errors))]))
+        rr.log(
+            "world/radar/residuals",
+            rr.LineStrips3D(
+                residuals,
+                colors=[RESIDUAL_COLOR] * len(residuals),
+                radii=[rr.Radius.ui_points(RESIDUAL_WIDTH_PX)] * len(residuals),
+            ),
+        )
+
+    def log_predictions(self, t: float, tracks: dict[int, Track]) -> None:
+        """Predicted path and impact point per track, plus the prediction plots."""
+        rr = self._rr
+        rr.set_time("sim_time", duration=t)
+        ekf_errors: list[float] = []
+        for target_id, track in tracks.items():
+            if not track.predictions or not track.estimates:
+                continue
+            prediction = track.predictions[-1]
+            estimate = track.estimates[-1]
+            base = THREAT_COLORS.get(track.kind, FALLBACK_THREAT_COLOR)
+            color = (base[0], base[1], base[2], PREDICTION_ALPHA)
+            future = prediction.path.t >= t
+            path = prediction.path.pos[future] if future.sum() >= 2 else prediction.path.pos
+            zone = prediction.zone or "no zone"
+            time_left = prediction.impact_time - t
+
+            dashed = _dashed(np.asarray(path, dtype=float) * KM)
+            rr.log(
+                f"world/predictions/{target_id}/path",
+                rr.LineStrips3D(
+                    dashed,
+                    colors=[color] * len(dashed),
+                    radii=[rr.Radius.ui_points(PREDICTION_WIDTH_PX)] * len(dashed),
+                ),
+            )
+            reticle = _reticle_strips(_as_km(prediction.impact_point), PREDICTED_IMPACT_RADIUS_KM)
+            rr.log(
+                f"world/predictions/{target_id}/impact",
+                rr.LineStrips3D(
+                    reticle,
+                    colors=[PREDICTED_IMPACT_COLOR],
+                    radii=[rr.Radius.ui_points(PREDICTED_IMPACT_WIDTH_PX)],
+                    labels=[f"#{target_id} {track.kind} -> {zone}  {time_left:.1f}s"],
+                    show_labels=True,
+                ),
+            )
+            self._predicted_impacts[target_id] = np.asarray(prediction.impact_point, dtype=float)
+
+            rr.log(f"predictions/time_to_impact_s/{target_id}", rr.Scalars([time_left]))
+            # Compare against the truth at the estimate's own time: when the radar
+            # missed this target on the latest scan, the estimate is a scan old.
+            truth = self._truth_at_detection.get(target_id)
+            if truth is not None and abs(truth[0] - estimate.t) < 1e-6:
+                ekf_errors.append(float(np.linalg.norm(estimate.state[:3] - truth[1])))
+        if ekf_errors:
+            rr.log("predictions/error_m/EKF", rr.Scalars([float(np.mean(ekf_errors))]))
+
+    def _clear_predictions(self, active: dict[int, Vec]) -> None:
+        rr = self._rr
+        for target_id in [tid for tid in self._predicted_impacts if tid not in active]:
+            rr.log(f"world/predictions/{target_id}", rr.Clear(recursive=True))
+            del self._predicted_impacts[target_id]
+
     def log_frame(self, frame: WorldSnapshot) -> None:
         rr = self._rr
         rr.set_time("sim_time", duration=frame.t)
@@ -347,6 +498,10 @@ class RerunView:
 
         self._clear_inactive("threats", frame.threat_states, frame.t)
         self._clear_inactive("interceptors", frame.interceptor_states, frame.t)
+
+        for event in frame.events:
+            self._log_impact_miss(event)
+        self._clear_predictions(frame.threat_states)
 
         for event in frame.events:
             self._log_event(event)
@@ -577,6 +732,22 @@ class RerunView:
             color,
             name,
             event.time + FADE_SECONDS,
+        )
+
+    def _log_impact_miss(self, event: WorldEvent) -> None:
+        """How far the last prediction was from where the threat really came down."""
+        if event.kind != EventKind.THREAT_IMPACT or event.point is None:
+            return
+        predicted = self._predicted_impacts.get(event.body_id)
+        if predicted is None:
+            return
+        miss = float(math.hypot(*(np.asarray(event.point)[:2] - predicted[:2])))
+        self._rr.set_time("sim_time", duration=event.time)
+        self._rr.log(
+            "events/log",
+            self._rr.TextLog(
+                f"t={event.time:6.2f}s  predicted impact #{event.body_id} off by {miss:.0f} m"
+            ),
         )
 
     def _count(self, event: WorldEvent) -> None:

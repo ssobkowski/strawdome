@@ -22,18 +22,47 @@ class EkfConfig:
     motion: Motion = "ballistic"  # model ruchu: balistyczny albo stała prędkość (cruise)
     position_std: float = 20.0  # szum radaru
     accel_noise: float = 5.0  # nieufność do fizyki w normalnym locie
-    cruise_accel_noise: float = 1.0
+    cruise_accel_noise: float = 0.5
     manoeuvre_accel_noise: float = 5_000.0  # nieufność do fizyki, gdy pomiar nie pasuje
     gate: float = 16.0  # próg, gdy pomiar za bardzo odbiega od przewidywania
     beta_noise: float = 1e-11  # szum bety
-    beta0: float = 2e-4  # opór powietrza na początku
-    beta_std: float = 1.5e-4  # niepewność beta na początku
+    beta0: float = 1.8e-4  # opór powietrza na początku
+    beta_std: float = 8.0e-5  # niepewność beta na początku
     wind: tuple[float, float, float] = (0.0, 0.0, 0.0)
     dt: float = 0.05  # krok czasu dla propagacji (0.5s / 0.05s = 10 kroków)
 
 
+# (beta0, beta_std) priors per ballistic preset, calibrated from Cd * A / m and Mach drag tables.
+_BALLISTIC_BETA_PRIORS: dict[str, tuple[float, float]] = {
+    "mortar": (2.8e-4, 5.0e-5),
+    "rocket_short": (2.0e-4, 1.2e-4),
+    "rocket_long": (1.25e-4, 3.0e-5),
+}
+
+
 def motion_for_kind(kind: str) -> Motion:
     return "cruise" if issubclass(PRESETS[kind].family, Cruise) else "ballistic"
+
+
+def ekf_config_for_kind(
+    kind: str,
+    *,
+    position_std: float = 20.0,
+    wind: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> EkfConfig:
+    """Return an `EkfConfig` with motion model and drag prior tuned for `kind`."""
+    motion = motion_for_kind(kind)
+    prior = _BALLISTIC_BETA_PRIORS.get(kind) if motion == "ballistic" else None
+    if prior is None:
+        return EkfConfig(motion=motion, position_std=position_std, wind=wind)
+    beta0, beta_std = prior
+    return EkfConfig(
+        motion=motion,
+        position_std=position_std,
+        beta0=beta0,
+        beta_std=beta_std,
+        wind=wind,
+    )
 
 
 @dataclass(frozen=True)
